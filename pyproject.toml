@@ -16,7 +16,7 @@ dev = ["pytest>=8,<9"]
 fmcs = "fmcs.cli:main"
 
 [tool.setuptools]
-packages = ["fmcs"]
+packages = ["fmcs", "fmcs.web"]
 
 [tool.setuptools.package-data]
 fmcs = ["web/*.html"]
