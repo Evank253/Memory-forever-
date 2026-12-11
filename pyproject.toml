@@ -18,5 +18,8 @@ fmcs = "fmcs.cli:main"
 [tool.setuptools]
 packages = ["fmcs"]
 
+[tool.setuptools.package-data]
+fmcs = ["web/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
