@@ -63,7 +63,7 @@ def me(p=Depends(principal)):
         return rowdict(r)
 
 @app.get("/",response_class=HTMLResponse)
-def home(): return (Path(__file__).resolve().parent.parent/"web"/"index.html").read_text()
+def home(): return (Path(__file__).resolve().parent/"web"/"index.html").read_text()
 
 @app.get("/api/projects")
 def projects(p=Depends(principal)):
