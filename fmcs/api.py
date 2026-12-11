@@ -218,6 +218,29 @@ def export_data(p=Depends(principal)):
 def audit_list(limit:int=Query(100,ge=1,le=1000),p=Depends(principal)):
     with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM audit WHERE tenant_id=? ORDER BY id DESC LIMIT ?",(p["tenant"],limit))]
 
+def _import_memory_content(value):
+    if not isinstance(value, str):
+        raise HTTPException(400, "Memory content must be text")
+    # Fernet tokens have a stable version prefix. Never reinterpret an
+    # apparently encrypted token that fails authentication as plaintext.
+    if value.startswith("gAAAA"):
+        try:
+            decrypt_text(value)
+        except Exception as exc:
+            raise HTTPException(400, "Encrypted memory is incompatible with this installation key; import aborted") from exc
+        return value
+    return encrypt_text(value)
+
+def _import_snapshot(raw):
+    try:
+        snapshot = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    except Exception as exc:
+        raise HTTPException(400, "Invalid memory-version snapshot") from exc
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("content"), str):
+        raise HTTPException(400, "Memory-version snapshot has no valid content")
+    snapshot["content"] = _import_memory_content(snapshot["content"])
+    return canonical(snapshot)
+
 @app.post("/api/import")
 def import_data(body:dict,p=Depends(principal)):
     payload=body.get("payload")
@@ -230,43 +253,112 @@ def import_data(body:dict,p=Depends(principal)):
     data=payload.get("data")
     if not isinstance(data,dict):
         raise HTTPException(400,"Export data is missing")
-    counts={"projects_imported":0,"memories_imported":0,"skipped":0}
+    tables=("projects","memories","memory_versions","entities","relationships","checkpoints","audit")
+    for table in tables:
+        if table in data and not isinstance(data[table],list):
+            raise HTTPException(400,"Invalid export table: "+table)
+    counts={name+"_imported":0 for name in tables}
+    counts["skipped"]=0
     with DB.session() as c:
+        # Import is all-or-nothing: the DB session rolls back on any validation
+        # or key-compatibility failure.
         for item in data.get("projects",[]):
             if not isinstance(item,dict) or not item.get("id") or not item.get("name"):
                 raise HTTPException(400,"Invalid project record")
-            if c.execute("SELECT 1 FROM projects WHERE id=?",(item["id"],)).fetchone():
+            existing=c.execute("SELECT tenant_id FROM projects WHERE id=?",(item["id"],)).fetchone()
+            if existing:
                 counts["skipped"]+=1
                 continue
             c.execute("INSERT INTO projects(id,name,description,status,created_at,updated_at,tenant_id) VALUES(?,?,?,?,?,?,?)",
-                (item["id"],item["name"],item.get("description",""),item.get("status","active"),item["created_at"],item["updated_at"],p["tenant"]))
+                (item["id"],item["name"],item.get("description",""),item.get("status","active"),item.get("created_at") or now(),item.get("updated_at") or now(),p["tenant"]))
             counts["projects_imported"]+=1
+
         for item in data.get("memories",[]):
-            if not isinstance(item,dict) or not item.get("id"):
+            if not isinstance(item,dict) or not item.get("id") or not item.get("title"):
                 raise HTTPException(400,"Invalid memory record")
             if c.execute("SELECT 1 FROM memories WHERE id=?",(item["id"],)).fetchone():
                 counts["skipped"]+=1
                 continue
             pid=item.get("project_id")
             if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
-                counts["skipped"]+=1
-                continue
+                raise HTTPException(400,"Memory references a project unavailable to this tenant")
             if item.get("layer") not in LAYERS or item.get("provenance") not in PROVENANCE or item.get("confidence") not in CONFIDENCE:
                 raise HTTPException(400,"Invalid memory metadata")
             tags=item.get("tags",[])
             if isinstance(tags,str):
                 try: tags=json.loads(tags)
-                except Exception: raise HTTPException(400,"Invalid memory tags")
-            if not isinstance(tags,list):
-                raise HTTPException(400,"Invalid memory tags")
+                except Exception as exc: raise HTTPException(400,"Invalid memory tags") from exc
+            if not isinstance(tags,list): raise HTTPException(400,"Invalid memory tags")
+            content=_import_memory_content(item.get("content"))
             c.execute("""INSERT INTO memories(id,project_id,layer,title,content,provenance,confidence,source_ref,importance,tags,created_at,updated_at,version,status,digest,tenant_id)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (item["id"],pid,item["layer"],item["title"],item["content"],item["provenance"],item["confidence"],item.get("source_ref"),item.get("importance",3),canonical(tags),item["created_at"],item["updated_at"],item.get("version",1),item.get("status","active"),item["digest"],p["tenant"]))
-            for version in data.get("memory_versions",[]):
-                if version.get("memory_id")==item["id"]:
-                    c.execute("INSERT INTO memory_versions(memory_id,version,snapshot,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?)",
-                        (version["memory_id"],version["version"],version["snapshot"],version["created_at"],version["digest"],p["tenant"]))
+                (item["id"],pid,item["layer"],item["title"],content,item["provenance"],item["confidence"],item.get("source_ref"),item.get("importance",3),canonical(tags),item.get("created_at") or now(),item.get("updated_at") or now(),item.get("version",1),item.get("status","active"),item.get("digest") or digest({"id":item["id"],"content":content}),p["tenant"]))
             counts["memories_imported"]+=1
+
+        imported_memory_ids={r["id"] for r in c.execute("SELECT id FROM memories WHERE tenant_id=?",(p["tenant"],))}
+        for version in data.get("memory_versions",[]):
+            if not isinstance(version,dict) or version.get("memory_id") not in imported_memory_ids:
+                counts["skipped"]+=1
+                continue
+            if c.execute("SELECT 1 FROM memory_versions WHERE memory_id=? AND version=?",(version["memory_id"],version.get("version"))).fetchone():
+                counts["skipped"]+=1
+                continue
+            snapshot=_import_snapshot(version.get("snapshot"))
+            c.execute("INSERT INTO memory_versions(memory_id,version,snapshot,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?)",
+                (version["memory_id"],version["version"],snapshot,version.get("created_at") or now(),version.get("digest") or digest(snapshot),p["tenant"]))
+            counts["memory_versions_imported"]+=1
+
+        for item in data.get("entities",[]):
+            if not isinstance(item,dict) or not item.get("id") or not item.get("name") or not item.get("entity_type"):
+                raise HTTPException(400,"Invalid entity record")
+            pid=item.get("project_id")
+            if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
+                raise HTTPException(400,"Entity references a project unavailable to this tenant")
+            if c.execute("SELECT 1 FROM entities WHERE id=?",(item["id"],)).fetchone():
+                counts["skipped"]+=1
+                continue
+            c.execute("INSERT INTO entities(id,project_id,entity_type,name,description,created_at,tenant_id) VALUES(?,?,?,?,?,?,?)",
+                (item["id"],pid,item["entity_type"],item["name"],item.get("description",""),item.get("created_at") or now(),p["tenant"]))
+            counts["entities_imported"]+=1
+
+        tenant_entity_ids={r["id"] for r in c.execute("SELECT id FROM entities WHERE tenant_id=?",(p["tenant"],))}
+        for item in data.get("relationships",[]):
+            if not isinstance(item,dict) or not item.get("id") or not item.get("source_id") or not item.get("target_id") or not item.get("relation_type"):
+                raise HTTPException(400,"Invalid relationship record")
+            if item["source_id"] not in tenant_entity_ids or item["target_id"] not in tenant_entity_ids:
+                raise HTTPException(400,"Relationship references an entity unavailable to this tenant")
+            if c.execute("SELECT 1 FROM relationships WHERE id=?",(item["id"],)).fetchone():
+                counts["skipped"]+=1
+                continue
+            c.execute("INSERT INTO relationships(id,source_id,target_id,relation_type,description,created_at,tenant_id) VALUES(?,?,?,?,?,?,?)",
+                (item["id"],item["source_id"],item["target_id"],item["relation_type"],item.get("description",""),item.get("created_at") or now(),p["tenant"]))
+            counts["relationships_imported"]+=1
+
+        for item in data.get("checkpoints",[]):
+            if not isinstance(item,dict) or not item.get("id") or not item.get("title"):
+                raise HTTPException(400,"Invalid checkpoint record")
+            pid=item.get("project_id")
+            if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
+                raise HTTPException(400,"Checkpoint references a project unavailable to this tenant")
+            try: state=json.loads(item["state_json"]) if isinstance(item["state_json"],str) else item["state_json"]
+            except Exception as exc: raise HTTPException(400,"Invalid checkpoint state") from exc
+            if digest(state)!=item.get("digest"):
+                raise HTTPException(400,"Checkpoint state digest mismatch")
+            if c.execute("SELECT 1 FROM checkpoints WHERE id=?",(item["id"],)).fetchone():
+                counts["skipped"]+=1
+                continue
+            c.execute("INSERT INTO checkpoints(id,project_id,title,state_json,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?,?)",
+                (item["id"],pid,item["title"],canonical(state),item.get("created_at") or now(),item["digest"],p["tenant"]))
+            counts["checkpoints_imported"]+=1
+
+        for item in data.get("audit",[]):
+            if not isinstance(item,dict) or not item.get("action") or not item.get("object_type"):
+                raise HTTPException(400,"Invalid audit record")
+            # Audit history is append-only and receives a fresh local row ID.
+            c.execute("INSERT INTO audit(action,object_type,object_id,details,created_at,tenant_id) VALUES(?,?,?,?,?,?)",
+                (item["action"],item["object_type"],item.get("object_id"),item.get("details") if isinstance(item.get("details"),str) else canonical(item.get("details",{})),item.get("created_at") or now(),p["tenant"]))
+            counts["audit_imported"]+=1
+        # Explicit tenant assignment; never use a broad follow-up UPDATE.
         audit(c,"import","archive",None,counts)
-        c.execute("UPDATE audit SET tenant_id=? WHERE action='import' AND object_type='archive' AND tenant_id IS NULL",(p["tenant"],))
+        c.execute("UPDATE audit SET tenant_id=? WHERE id=last_insert_rowid()",(p["tenant"],))
     return counts
