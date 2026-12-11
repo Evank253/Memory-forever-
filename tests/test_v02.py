@@ -70,6 +70,7 @@ def _rehash_export(payload):
     return {"payload": payload, "sha256": digest(payload)}
 
 def test_import_encrypts_legacy_plaintext_at_rest():
+    import json
     from fmcs.api import DB
     from fmcs.security import decrypt_text
     source = account("legacy-source@example.test")
@@ -79,6 +80,12 @@ def test_import_encrypts_legacy_plaintext_at_rest():
         "layer": "semantic"
     }).json()
     archive = client.get("/api/export", headers=source).json()["payload"]
+    archive["data"]["memories"][0]["id"] = "imported-legacy-memory"
+    for version in archive["data"]["memory_versions"]:
+        version["memory_id"] = "imported-legacy-memory"
+        snapshot = json.loads(version["snapshot"])
+        snapshot["id"] = "imported-legacy-memory"
+        version["snapshot"] = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     archive["data"]["memories"][0]["content"] = "legacy plaintext body"
     response = client.post("/api/import", headers=destination, json=_rehash_export(archive))
     assert response.status_code == 200, response.text
@@ -103,6 +110,9 @@ def test_import_rejects_ciphertext_from_another_key_without_partial_write():
         "description": "", "status": "active", "created_at": "2026-01-01T00:00:00+00:00",
         "updated_at": "2026-01-01T00:00:00+00:00", "tenant_id": "ignored"
     })
+    archive["data"]["memories"][0]["id"] = "imported-foreign-key-memory"
+    for version in archive["data"]["memory_versions"]:
+        version["memory_id"] = "imported-foreign-key-memory"
     archive["data"]["memories"][0]["content"] = Fernet(Fernet.generate_key()).encrypt(b"foreign key").decode()
     response = client.post("/api/import", headers=destination, json=_rehash_export(archive))
     assert response.status_code == 400
