@@ -75,7 +75,7 @@ def project_add(d:dict,p=Depends(principal)):
     with DB.session() as c:
         c.execute("INSERT INTO projects(id,name,description,status,created_at,updated_at,tenant_id) VALUES(?,?,?,?,?,?,?)",(i,d["name"],d.get("description",""),"active",t,t,p["tenant"]))
         audit(c,"create","project",i,{"tenant":p["tenant"]})
-        c.execute("UPDATE audit SET tenant_id=? WHERE object_id=? AND tenant_id IS NULL",(p["tenant"],i))
+        c.execute("UPDATE audit SET tenant_id=? WHERE id=last_insert_rowid()",(p["tenant"],))
         return rowdict(c.execute("SELECT * FROM projects WHERE id=?",(i,)).fetchone())
 
 @app.get("/api/memories")
@@ -136,7 +136,7 @@ def memory_archive(i:str,p=Depends(principal)):
     with DB.session() as c:
         r=c.execute("SELECT id FROM memories WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone()
         if not r:raise HTTPException(404,"not found")
-        c.execute("UPDATE memories SET status='archived',updated_at=? WHERE id=?",(now(),i));audit(c,"archive","memory",i);return {"archived":True}
+        c.execute("UPDATE memories SET status='archived',updated_at=? WHERE id=?",(now(),i));audit(c,"archive","memory",i);c.execute("UPDATE audit SET tenant_id=? WHERE id=last_insert_rowid()",(p["tenant"],));return {"archived":True}
 @app.get("/api/memories/{i}/versions")
 def memory_versions(i:str,p=Depends(principal)):
     with DB.session() as c:
