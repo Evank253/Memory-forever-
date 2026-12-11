@@ -10,7 +10,7 @@ from .intelligence import extract_candidates, find_duplicates, find_contradictio
 from .continuity import build_handoff, verify_handoff
 
 DB=Database()
-app=FastAPI(title="FMCS-CORE",version="0.2.0")
+app=FastAPI(title="FMCS-CORE",version="0.2.1")
 
 def principal(p=Depends(current_principal)): return p
 def owned_project(c, pid, tenant):
@@ -31,7 +31,7 @@ def init_schema():
 init_schema()
 
 @app.get("/api/health")
-def health(): return {"status":"ok","product":"FMCS-CORE","version":"0.2.0","mode":"development-hardening"}
+def health(): return {"status":"ok","product":"FMCS-CORE","version":"0.2.1","mode":"development-hardening"}
 
 @app.post("/api/register")
 def register(d:dict):
