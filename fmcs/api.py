@@ -212,3 +212,53 @@ def export_data(p=Depends(principal)):
 @app.get("/api/audit")
 def audit_list(limit:int=Query(100,ge=1,le=1000),p=Depends(principal)):
     with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM audit WHERE tenant_id=? ORDER BY id DESC LIMIT ?",(p["tenant"],limit))]
+
+@app.post("/api/import")
+def import_data(body:dict,p=Depends(principal)):
+    payload=body.get("payload")
+    if not isinstance(payload,dict) or payload.get("format")!="fmcs-core-export":
+        raise HTTPException(400,"Unsupported export format")
+    if body.get("sha256") != digest(payload):
+        raise HTTPException(400,"Export digest mismatch")
+    if payload.get("schema_version") not in (1,2):
+        raise HTTPException(400,"Unsupported export schema version")
+    data=payload.get("data")
+    if not isinstance(data,dict):
+        raise HTTPException(400,"Export data is missing")
+    counts={"projects_imported":0,"memories_imported":0,"skipped":0}
+    with DB.session() as c:
+        for item in data.get("projects",[]):
+            if not isinstance(item,dict) or not item.get("id") or not item.get("name"):
+                raise HTTPException(400,"Invalid project record")
+            if c.execute("SELECT 1 FROM projects WHERE id=?",(item["id"],)).fetchone():
+                counts["skipped"]+=1
+                continue
+            c.execute("INSERT INTO projects(id,name,description,status,created_at,updated_at,tenant_id) VALUES(?,?,?,?,?,?,?)",
+                (item["id"],item["name"],item.get("description",""),item.get("status","active"),item["created_at"],item["updated_at"],p["tenant"]))
+            counts["projects_imported"]+=1
+        for item in data.get("memories",[]):
+            if not isinstance(item,dict) or not item.get("id"):
+                raise HTTPException(400,"Invalid memory record")
+            if c.execute("SELECT 1 FROM memories WHERE id=?",(item["id"],)).fetchone():
+                counts["skipped"]+=1
+                continue
+            pid=item.get("project_id")
+            if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
+                counts["skipped"]+=1
+                continue
+            if item.get("layer") not in LAYERS or item.get("provenance") not in PROVENANCE or item.get("confidence") not in CONFIDENCE:
+                raise HTTPException(400,"Invalid memory metadata")
+            tags=item.get("tags",[])
+            if not isinstance(tags,list):
+                raise HTTPException(400,"Invalid memory tags")
+            c.execute("""INSERT INTO memories(id,project_id,layer,title,content,provenance,confidence,source_ref,importance,tags,created_at,updated_at,version,status,digest,tenant_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (item["id"],pid,item["layer"],item["title"],item["content"],item["provenance"],item["confidence"],item.get("source_ref"),item.get("importance",3),canonical(tags),item["created_at"],item["updated_at"],item.get("version",1),item.get("status","active"),item["digest"],p["tenant"]))
+            for version in data.get("memory_versions",[]):
+                if version.get("memory_id")==item["id"]:
+                    c.execute("INSERT INTO memory_versions(memory_id,version,snapshot,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?)",
+                        (version["memory_id"],version["version"],version["snapshot"],version["created_at"],version["digest"],p["tenant"]))
+            counts["memories_imported"]+=1
+        audit(c,"import","archive",None,counts)
+        c.execute("UPDATE audit SET tenant_id=? WHERE action='import' AND object_type='archive' AND tenant_id IS NULL",(p["tenant"],))
+    return counts
