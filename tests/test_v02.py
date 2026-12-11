@@ -1,5 +1,5 @@
 import os
-import tempfile
+import tempfile\nimport pytest
 from pathlib import Path
 from fastapi.testclient import TestClient
 
@@ -108,3 +108,33 @@ def test_import_rejects_ciphertext_from_another_key_without_partial_write():
     assert response.status_code == 400
     with DB.session() as c:
         assert c.execute("SELECT 1 FROM projects WHERE id='must-rollback-project'").fetchone() is None
+
+
+def test_backup_verifies_encryption_key_and_restore_rejects_legacy_plaintext(tmp_path):
+    import sqlite3
+    from fmcs.backup import backup_database, verify_backup, restore_backup
+    from fmcs.security import generate_master_key, encrypt_text
+    key = generate_master_key()
+    os.environ["FMCS_MASTER_KEY"] = key
+    source = tmp_path / "source.sqlite3"
+    with sqlite3.connect(source) as db:
+        db.execute("CREATE TABLE memories(id TEXT PRIMARY KEY, content TEXT NOT NULL)")
+        db.execute("INSERT INTO memories VALUES(?,?)", ("enc", encrypt_text("protected")))
+    manifest = backup_database(str(source), str(tmp_path / "backups"))
+    backup = tmp_path / "backups" / manifest["file"]
+    checked = verify_backup(str(backup), key)
+    assert checked["valid"] is True
+    assert checked["content_encryption"]["key_compatible"] is True
+    with pytest.raises(ValueError, match="incompatible"):
+        verify_backup(str(backup), generate_master_key())
+    restored = tmp_path / "restored.sqlite3"
+    assert restore_backup(str(backup), str(restored), key)["restored"] is True
+
+    legacy = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(legacy) as db:
+        db.execute("CREATE TABLE memories(id TEXT PRIMARY KEY, content TEXT NOT NULL)")
+        db.execute("INSERT INTO memories VALUES(?,?)", ("plain", "old plaintext"))
+    legacy_manifest = backup_database(str(legacy), str(tmp_path / "legacy-backups"))
+    legacy_backup = tmp_path / "legacy-backups" / legacy_manifest["file"]
+    with pytest.raises(ValueError, match="legacy plaintext"):
+        restore_backup(str(legacy_backup), str(tmp_path / "legacy-restored.sqlite3"), key)
