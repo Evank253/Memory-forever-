@@ -15,3 +15,7 @@ The repository source has been updated, but this branch has not yet been execute
 
 ## Not production-ready
 No claim of production readiness, security certification, penetration testing, or disaster-recovery validation is made. TLS, rate limiting, account recovery, MFA, production database operations, independent security review, and load testing remain outstanding.
+
+## Integrity records
+The existing `SHA256-MANIFEST.json` and `TEST-RESULTS.json` are inherited baseline records and do not describe the v0.2.1 fix branch. They have intentionally not been represented as current verification. Regenerate a complete manifest and publish test results only after the branch has been built and tested.
+The GitHub Actions workflow has been added; a completed run has not yet been observed.
