@@ -63,3 +63,48 @@ def test_extraction_requires_human_review():
     assert result.status_code == 200
     assert result.json()["automatic_persistence"] is False
     assert all(item["approval_required"] for item in result.json()["candidates"])
+
+
+def _rehash_export(payload):
+    from fmcs.core import digest
+    return {"payload": payload, "sha256": digest(payload)}
+
+def test_import_encrypts_legacy_plaintext_at_rest():
+    from fmcs.api import DB
+    from fmcs.security import decrypt_text
+    source = account("legacy-source@example.test")
+    destination = account("legacy-destination@example.test")
+    created = client.post("/api/memories", headers=source, json={
+        "title": "Legacy plaintext", "content": "must be encrypted after import",
+        "layer": "semantic"
+    }).json()
+    archive = client.get("/api/export", headers=source).json()["payload"]
+    archive["data"]["memories"][0]["content"] = "legacy plaintext body"
+    response = client.post("/api/import", headers=destination, json=_rehash_export(archive))
+    assert response.status_code == 200, response.text
+    with DB.session() as c:
+        stored = c.execute("SELECT content FROM memories WHERE id=? AND tenant_id=?",
+                           (created["id"], client.get("/api/me", headers=destination).json()["tenant_id"])).fetchone()
+    assert stored is not None
+    assert stored["content"] != "legacy plaintext body"
+    assert decrypt_text(stored["content"]) == "legacy plaintext body"
+
+def test_import_rejects_ciphertext_from_another_key_without_partial_write():
+    from cryptography.fernet import Fernet
+    from fmcs.api import DB
+    source = account("cipher-source@example.test")
+    destination = account("cipher-destination@example.test")
+    client.post("/api/memories", headers=source, json={
+        "title": "Key mismatch", "content": "source secret", "layer": "semantic"
+    })
+    archive = client.get("/api/export", headers=source).json()["payload"]
+    archive["data"]["projects"].append({
+        "id": "must-rollback-project", "name": "rollback sentinel",
+        "description": "", "status": "active", "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:00:00+00:00", "tenant_id": "ignored"
+    })
+    archive["data"]["memories"][0]["content"] = Fernet(Fernet.generate_key()).encrypt(b"foreign key").decode()
+    response = client.post("/api/import", headers=destination, json=_rehash_export(archive))
+    assert response.status_code == 400
+    with DB.session() as c:
+        assert c.execute("SELECT 1 FROM projects WHERE id='must-rollback-project'").fetchone() is None
