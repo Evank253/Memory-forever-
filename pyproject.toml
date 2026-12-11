@@ -4,10 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fmcs-core"
-version = "0.2.0"
-description = "Independent Forever Memory and Conversation Continuity distribution edition"
+version = "0.2.1"
+description = "Memory Forever — independent memory and conversation continuity distribution edition"
 requires-python = ">=3.11"
 dependencies = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1", "cryptography>=43,<47", "httpx>=0.27,<1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
 
 [project.scripts]
 fmcs = "fmcs.cli:main"
