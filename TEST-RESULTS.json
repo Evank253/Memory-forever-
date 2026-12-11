@@ -1,0 +1,8 @@
+{
+  "compileall": "PASS",
+  "compile_stderr": "",
+  "pytest_exit_code": 0,
+  "pytest_stdout": ".....                                                                    [100%]\n5 passed in 0.97s\n",
+  "pytest_stderr": "",
+  "status": "PASS"
+}

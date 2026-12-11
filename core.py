@@ -27,7 +27,7 @@ def create_memory(c,d):
  if not isinstance(tags,list): raise ValueError("tags must be a list")
  t=now(); i=uid(); payload={"id":i,"project_id":pid,"layer":layer,"title":d["title"],"content":d["content"],"provenance":prov,"confidence":conf,"source_ref":d.get("source_ref"),"importance":max(1,min(5,int(d.get("importance",3)))),"tags":tags,"created_at":t,"updated_at":t,"version":1,"status":"active"}
  dg=digest(payload)
- c.execute("INSERT INTO memories VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(i,pid,layer,payload["title"],payload["content"],prov,conf,payload["source_ref"],payload["importance"],canonical(tags),t,t,1,"active",dg))
+ c.execute("INSERT INTO memories(id,project_id,layer,title,content,provenance,confidence,source_ref,importance,tags,created_at,updated_at,version,status,digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(i,pid,layer,payload["title"],payload["content"],prov,conf,payload["source_ref"],payload["importance"],canonical(tags),t,t,1,"active",dg))
  r=c.execute("SELECT * FROM memories WHERE id=?",(i,)).fetchone()
  c.execute("INSERT INTO memory_versions(memory_id,version,snapshot,created_at,digest) VALUES(?,?,?,?,?)",(i,1,canonical(serialize(r)),t,dg))
  audit(c,"create","memory",i,{"layer":layer,"project_id":pid})

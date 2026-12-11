@@ -1,143 +1,206 @@
-import os,secrets,json
+"""FMCS-CORE API v0.2.0. This is a hardened development release, not a security certification."""
+import os, json, uuid, sqlite3
 from pathlib import Path
-from fastapi import FastAPI,Depends,Header,HTTPException,Query
+from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from .db import Database
 from .core import *
+from .security import hash_password, verify_password, issue_session, current_principal, encrypt_text, decrypt_text
+from .intelligence import extract_candidates, find_duplicates, find_contradiction_candidates, rank_lexical
+from .continuity import build_handoff, verify_handoff
+
 DB=Database()
-TOKEN=os.getenv("FMCS_API_TOKEN","")
-if not TOKEN:
- token_path=Path(os.getenv("FMCS_TOKEN_FILE","./data/api_token"))
- if token_path.exists():
-  TOKEN=token_path.read_text().strip()
- else:
-  token_path.parent.mkdir(parents=True,exist_ok=True)
-  TOKEN=secrets.token_urlsafe(32)
-  token_path.write_text(TOKEN)
-  try: token_path.chmod(0o600)
-  except OSError: pass
-  print("\\nFMCS-CORE API TOKEN (save securely): "+TOKEN+"\\n")
-app=FastAPI(title="FMCS-CORE",version="0.1.0")
-def auth(authorization:str|None=Header(default=None)):
- if not authorization or not authorization.startswith("Bearer ") or not secrets.compare_digest(authorization[7:],TOKEN): raise HTTPException(401,"Bearer token required")
+app=FastAPI(title="FMCS-CORE",version="0.2.0")
+
+def principal(p=Depends(current_principal)): return p
+def owned_project(c, pid, tenant):
+    r=c.execute("SELECT id FROM projects WHERE id=? AND tenant_id=?",(pid,tenant)).fetchone()
+    if not r: raise HTTPException(404,"Project not found")
+def init_schema():
+    with DB.session() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS tenants(id TEXT PRIMARY KEY,name TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,email TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(tenant_id,email),FOREIGN KEY(tenant_id) REFERENCES tenants(id));
+        CREATE TABLE IF NOT EXISTS handoffs(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,packet TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS memory_embeddings(memory_id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,vector_json TEXT NOT NULL,created_at TEXT NOT NULL);
+        """)
+        # Add tenant columns safely to the v0.1-compatible tables.
+        for table in ("projects","memories","memory_versions","entities","relationships","checkpoints","audit"):
+            cols={r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            if "tenant_id" not in cols: c.execute(f"ALTER TABLE {table} ADD COLUMN tenant_id TEXT")
+init_schema()
+
 @app.get("/api/health")
-def health(): return {"status":"ok","product":"FMCS-CORE","version":"0.1.0"}
+def health(): return {"status":"ok","product":"FMCS-CORE","version":"0.2.0","mode":"development-hardening"}
+
+@app.post("/api/register")
+def register(d:dict):
+    email=(d.get("email") or "").strip().lower(); password=d.get("password") or ""; name=(d.get("workspace") or "Personal workspace").strip()
+    if "@" not in email: raise HTTPException(400,"Valid email required")
+    try: ph=hash_password(password)
+    except ValueError as e: raise HTTPException(400,str(e))
+    tid,uid_=uid(),uid_ if False else None
+    user_id=uid(); t=now()
+    with DB.session() as c:
+        c.execute("INSERT INTO tenants VALUES(?,?,?)",(tid,name,t))
+        c.execute("INSERT INTO users VALUES(?,?,?,?,?,?)",(user_id,tid,email,ph,"owner",t))
+    return {"user_id":user_id,"tenant_id":tid,"access_token":issue_session(user_id,tid),"token_type":"bearer","expires_in":3600}
+
+@app.post("/api/login")
+def login(d:dict):
+    email=(d.get("email") or "").strip().lower(); password=d.get("password") or ""
+    with DB.session() as c: rows=c.execute("SELECT * FROM users WHERE email=?",(email,)).fetchall()
+    for r in rows:
+        if verify_password(password,r["password_hash"]):
+            return {"access_token":issue_session(r["id"],r["tenant_id"]),"token_type":"bearer","expires_in":3600}
+    raise HTTPException(401,"Invalid email or password")
+
+@app.get("/api/me")
+def me(p=Depends(principal)):
+    with DB.session() as c:
+        r=c.execute("SELECT id,email,role,tenant_id FROM users WHERE id=? AND tenant_id=?",(p["sub"],p["tenant"])).fetchone()
+        if not r: raise HTTPException(401,"Session user not found")
+        return rowdict(r)
+
 @app.get("/",response_class=HTMLResponse)
 def home(): return (Path(__file__).resolve().parent.parent/"web"/"index.html").read_text()
-@app.get("/api/projects",dependencies=[Depends(auth)])
-def projects():
- with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM projects ORDER BY updated_at DESC")]
-@app.post("/api/projects",dependencies=[Depends(auth)])
-def project_add(d:dict):
- if not d.get("name"):raise HTTPException(400,"name required")
- with DB.session() as c:return create_project(c,d)
-@app.get("/api/memories",dependencies=[Depends(auth)])
-def memories(project_id:str|None=None,layer:str|None=None,limit:int=Query(200,ge=1,le=1000)):
- q="SELECT * FROM memories WHERE status='active'"; a=[]
- if project_id:q+=" AND project_id=?";a.append(project_id)
- if layer:
-  if layer not in LAYERS:raise HTTPException(400,"invalid layer")
-  q+=" AND layer=?";a.append(layer)
- q+=" ORDER BY updated_at DESC LIMIT ?";a.append(limit)
- with DB.session() as c:return [serialize(r) for r in c.execute(q,a)]
-@app.post("/api/memories",dependencies=[Depends(auth)])
-def memory_add(d:dict):
- if not d.get("title") or not d.get("content"):raise HTTPException(400,"title and content required")
- try:
-  with DB.session() as c:return create_memory(c,d)
- except ValueError as e:raise HTTPException(400,str(e))
-@app.get("/api/memories/{i}",dependencies=[Depends(auth)])
-def memory_get(i:str):
- with DB.session() as c:
-  r=c.execute("SELECT * FROM memories WHERE id=?",(i,)).fetchone()
-  if not r:raise HTTPException(404,"not found")
-  return serialize(r)
-@app.patch("/api/memories/{i}",dependencies=[Depends(auth)])
-def memory_patch(i:str,d:dict):
- try:
-  with DB.session() as c:
-   r=update_memory(c,i,d)
-   if not r:raise HTTPException(404,"not found")
-   return r
- except ValueError as e:raise HTTPException(400,str(e))
-@app.delete("/api/memories/{i}",dependencies=[Depends(auth)])
-def memory_archive(i:str):
- with DB.session() as c:
-  if not c.execute("SELECT 1 FROM memories WHERE id=?",(i,)).fetchone():raise HTTPException(404,"not found")
-  c.execute("UPDATE memories SET status='archived',updated_at=? WHERE id=?",(now(),i));audit(c,"archive","memory",i);return {"archived":True}
-@app.get("/api/memories/{i}/versions",dependencies=[Depends(auth)])
-def memory_versions(i:str):
- with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM memory_versions WHERE memory_id=? ORDER BY version",(i,))]
-@app.post("/api/entities",dependencies=[Depends(auth)])
-def entity_add(d:dict):
- if not d.get("name") or not d.get("entity_type"):raise HTTPException(400,"name and entity_type required")
- i=uid();t=now()
- with DB.session() as c:
-  c.execute("INSERT INTO entities VALUES(?,?,?,?,?,?)",(i,d.get("project_id"),d["entity_type"],d["name"],d.get("description",""),t));audit(c,"create","entity",i)
-  return rowdict(c.execute("SELECT * FROM entities WHERE id=?",(i,)).fetchone())
-@app.get("/api/entities",dependencies=[Depends(auth)])
-def entities():
- with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM entities ORDER BY name")]
-@app.post("/api/relationships",dependencies=[Depends(auth)])
-def relationship_add(d:dict):
- if not all(d.get(k) for k in ("source_id","target_id","relation_type")):raise HTTPException(400,"source_id, target_id, relation_type required")
- i=uid();t=now()
- with DB.session() as c:
-  c.execute("INSERT INTO relationships VALUES(?,?,?,?,?,?)",(i,d["source_id"],d["target_id"],d["relation_type"],d.get("description",""),t));audit(c,"create","relationship",i);return {"id":i}
-@app.get("/api/relationships",dependencies=[Depends(auth)])
-def relationships():
- with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM relationships")]
-@app.post("/api/checkpoints",dependencies=[Depends(auth)])
-def checkpoint_add(d:dict):
- if not d.get("title"):raise HTTPException(400,"title required")
- state=d.get("state",{});i=uid();t=now();dg=digest(state)
- with DB.session() as c:
-  pid=d.get("project_id")
-  if pid and not c.execute("SELECT 1 FROM projects WHERE id=?",(pid,)).fetchone():raise HTTPException(400,"unknown project")
-  c.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",(i,pid,d["title"],canonical(state),t,dg));audit(c,"checkpoint","project",pid,{"id":i})
-  return {"id":i,"project_id":pid,"title":d["title"],"state":state,"created_at":t,"digest":dg}
-@app.get("/api/checkpoints",dependencies=[Depends(auth)])
-def checkpoints(project_id:str|None=None):
- with DB.session() as c:
-  q="SELECT * FROM checkpoints";a=[]
-  if project_id:q+=" WHERE project_id=?";a=[project_id]
-  q+=" ORDER BY created_at DESC"
-  return [{"id":r["id"],"project_id":r["project_id"],"title":r["title"],"state":json.loads(r["state_json"]),"created_at":r["created_at"],"digest":r["digest"]} for r in c.execute(q,a)]
-@app.post("/api/checkpoints/{i}/restore",dependencies=[Depends(auth)])
-def checkpoint_restore(i:str):
- with DB.session() as c:
-  r=c.execute("SELECT * FROM checkpoints WHERE id=?",(i,)).fetchone()
-  if not r:raise HTTPException(404,"not found")
-  s=json.loads(r["state_json"])
-  if digest(s)!=r["digest"]:raise HTTPException(409,"integrity failure")
-  audit(c,"restore","checkpoint",i);return {"restored":True,"state":s,"digest":r["digest"]}
-@app.get("/api/search",dependencies=[Depends(auth)])
-def search(q:str=Query(...,min_length=1)):
- term="%"+q+"%"
- with DB.session() as c:return [serialize(r) for r in c.execute("SELECT * FROM memories WHERE status='active' AND (title LIKE ? OR content LIKE ? OR tags LIKE ?) ORDER BY importance DESC LIMIT 100",(term,term,term))]
-@app.get("/api/export",dependencies=[Depends(auth)])
-def export_data():
- with DB.session() as c:
-  data={t:[rowdict(r) for r in c.execute("SELECT * FROM "+t)] for t in ["projects","memories","memory_versions","entities","relationships","checkpoints","audit"]}
-  p={"format":"fmcs-core-export","schema_version":1,"exported_at":now(),"data":data};return {"payload":p,"sha256":digest(p)}
-@app.post("/api/import",dependencies=[Depends(auth)])
-def import_data(b:dict):
- p=b.get("payload")
- if not isinstance(p,dict) or p.get("format")!="fmcs-core-export" or p.get("schema_version")!=1:raise HTTPException(400,"unsupported export")
- if b.get("sha256") and digest(p)!=b["sha256"]:raise HTTPException(400,"digest mismatch")
- counts={"projects":0,"memories":0,"skipped":0}; data=p.get("data",{})
- with DB.session() as c:
-  for x in data.get("projects",[]):
-   if c.execute("SELECT 1 FROM projects WHERE id=?",(x["id"],)).fetchone():counts["skipped"]+=1;continue
-   c.execute("INSERT INTO projects VALUES(?,?,?,?,?,?)",(x["id"],x["name"],x.get("description",""),x.get("status","active"),x["created_at"],x["updated_at"]));counts["projects"]+=1
-  for x in data.get("memories",[]):
-   if c.execute("SELECT 1 FROM memories WHERE id=?",(x["id"],)).fetchone():counts["skipped"]+=1;continue
-   if x["layer"] not in LAYERS or x["provenance"] not in PROVENANCE or x["confidence"] not in CONFIDENCE:raise HTTPException(400,"invalid memory metadata")
-   pid=x.get("project_id")
-   if pid and not c.execute("SELECT 1 FROM projects WHERE id=?",(pid,)).fetchone():counts["skipped"]+=1;continue
-   c.execute("INSERT INTO memories VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(x["id"],pid,x["layer"],x["title"],x["content"],x["provenance"],x["confidence"],x.get("source_ref"),x.get("importance",3),canonical(x.get("tags",[])),x["created_at"],x["updated_at"],x.get("version",1),x.get("status","active"),x["digest"]));counts["memories"]+=1
-  audit(c,"import","archive",None,counts)
- return counts
-@app.get("/api/audit",dependencies=[Depends(auth)])
-def audit_list(limit:int=Query(100,ge=1,le=1000)):
- with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?",(limit,))]
+
+@app.get("/api/projects")
+def projects(p=Depends(principal)):
+    with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM projects WHERE tenant_id=? ORDER BY updated_at DESC",(p["tenant"],))]
+@app.post("/api/projects")
+def project_add(d:dict,p=Depends(principal)):
+    if not d.get("name"):raise HTTPException(400,"name required")
+    t=now();i=uid()
+    with DB.session() as c:
+        c.execute("INSERT INTO projects(id,name,description,status,created_at,updated_at,tenant_id) VALUES(?,?,?,?,?,?,?)",(i,d["name"],d.get("description",""),"active",t,t,p["tenant"]))
+        audit(c,"create","project",i,{"tenant":p["tenant"]})
+        return rowdict(c.execute("SELECT * FROM projects WHERE id=?",(i,)).fetchone())
+
+@app.get("/api/memories")
+def memories(project_id:str|None=None,layer:str|None=None,limit:int=Query(200,ge=1,le=1000),p=Depends(principal)):
+    q="SELECT * FROM memories WHERE tenant_id=? AND status='active'"; a=[p["tenant"]]
+    if project_id:q+=" AND project_id=?";a.append(project_id)
+    if layer:
+        if layer not in LAYERS:raise HTTPException(400,"invalid layer")
+        q+=" AND layer=?";a.append(layer)
+    q+=" ORDER BY updated_at DESC LIMIT ?";a.append(limit)
+    with DB.session() as c:return [serialize(r) for r in c.execute(q,a)]
+@app.post("/api/memories")
+def memory_add(d:dict,p=Depends(principal)):
+    if not d.get("title") or not d.get("content"):raise HTTPException(400,"title and content required")
+    if d.get("project_id"):
+        with DB.session() as c: owned_project(c,d["project_id"],p["tenant"])
+    try:
+        # Encrypt memory body before persistence. The title remains searchable metadata.
+        d=dict(d); d["content"]=encrypt_text(d["content"])
+        with DB.session() as c:
+            r=create_memory(c,d)
+            c.execute("UPDATE memories SET tenant_id=? WHERE id=?",(p["tenant"],r["id"]))
+            c.execute("UPDATE memory_versions SET tenant_id=? WHERE memory_id=?",(p["tenant"],r["id"]))
+            return {**r,"content":"[encrypted]"}
+    except ValueError as e:raise HTTPException(400,str(e))
+@app.get("/api/memories/{i}")
+def memory_get(i:str,p=Depends(principal)):
+    with DB.session() as c:
+        r=c.execute("SELECT * FROM memories WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone()
+        if not r:raise HTTPException(404,"not found")
+        d=serialize(r)
+        try:d["content"]=decrypt_text(d["content"])
+        except Exception:d["content"]="[unavailable: encryption key mismatch or legacy plaintext]"
+        return d
+@app.patch("/api/memories/{i}")
+def memory_patch(i:str,d:dict,p=Depends(principal)):
+    with DB.session() as c:
+        r=c.execute("SELECT * FROM memories WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone()
+        if not r:raise HTTPException(404,"not found")
+        patch=dict(d)
+        if "content" in patch:patch["content"]=encrypt_text(patch["content"])
+        try:
+            updated=update_memory(c,i,patch)
+            c.execute("UPDATE memory_versions SET tenant_id=? WHERE memory_id=?",(p["tenant"],i))
+            return {**updated,"content":"[encrypted]"}
+        except ValueError as e:raise HTTPException(400,str(e))
+@app.delete("/api/memories/{i}")
+def memory_archive(i:str,p=Depends(principal)):
+    with DB.session() as c:
+        r=c.execute("SELECT id FROM memories WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone()
+        if not r:raise HTTPException(404,"not found")
+        c.execute("UPDATE memories SET status='archived',updated_at=? WHERE id=?",(now(),i));audit(c,"archive","memory",i);return {"archived":True}
+@app.get("/api/memories/{i}/versions")
+def memory_versions(i:str,p=Depends(principal)):
+    with DB.session() as c:
+        if not c.execute("SELECT id FROM memories WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone():raise HTTPException(404,"not found")
+        return [rowdict(r) for r in c.execute("SELECT * FROM memory_versions WHERE memory_id=? AND tenant_id=? ORDER BY version",(i,p["tenant"]))]
+
+@app.post("/api/intelligence/extract")
+def extraction(d:dict,p=Depends(principal)):
+    text=d.get("text","")
+    if not text or len(text)>100000:raise HTTPException(400,"text required; maximum 100,000 characters")
+    return {"candidates":extract_candidates(text),"automatic_persistence":False,"human_approval_required":True}
+@app.get("/api/intelligence/review")
+def intelligence_review(p=Depends(principal)):
+    with DB.session() as c:
+        rows=[serialize(r) for r in c.execute("SELECT * FROM memories WHERE tenant_id=? AND status='active'",(p["tenant"],))]
+    return {"possible_duplicates":find_duplicates(rows),"possible_contradictions":find_contradiction_candidates(rows),"note":"Heuristic candidates only; no automated truth adjudication."}
+@app.get("/api/search")
+def search(q:str=Query(...,min_length=1),limit:int=Query(50,ge=1,le=200),p=Depends(principal)):
+    with DB.session() as c: rows=[serialize(r) for r in c.execute("SELECT * FROM memories WHERE tenant_id=? AND status='active'",(p["tenant"],))]
+    ranked=rank_lexical(q,rows)
+    return [{"id":r["id"],"title":r["title"],"layer":r["layer"],"confidence":r["confidence"],"importance":r["importance"],"snippet":"[encrypted content]"} for r in ranked[:limit]]
+
+@app.post("/api/handoffs")
+def handoff_add(d:dict,p=Depends(principal)):
+    pid=d.get("project_id")
+    with DB.session() as c:
+        owned_project(c,pid,p["tenant"])
+        rows=[serialize(r) for r in c.execute("SELECT * FROM memories WHERE tenant_id=? AND project_id=? AND status='active'",(p["tenant"],pid))]
+        packet=build_handoff(pid,rows,d.get("decisions",[]))
+        # Do not place encrypted memory bodies in the portable packet.
+        for m in packet["memories"]:m["content"]="[encrypted; retrieve through authenticated API]"
+        packet.pop("sha256",None);packet["sha256"]=digest(packet)
+        i=packet["id"];c.execute("INSERT INTO handoffs VALUES(?,?,?,?,?)",(i,p["tenant"],pid,canonical(packet),now()))
+        return packet
+@app.get("/api/handoffs")
+def handoffs(p=Depends(principal)):
+    with DB.session() as c:return [{"id":r["id"],"project_id":r["project_id"],"packet":json.loads(r["packet"]),"created_at":r["created_at"]} for r in c.execute("SELECT * FROM handoffs WHERE tenant_id=? ORDER BY created_at DESC",(p["tenant"],))]
+@app.get("/api/handoffs/{i}/verify")
+def handoff_verify(i:str,p=Depends(principal)):
+    with DB.session() as c:r=c.execute("SELECT packet FROM handoffs WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone()
+    if not r:raise HTTPException(404,"not found")
+    return {"valid":verify_handoff(json.loads(r["packet"]))}
+
+@app.post("/api/checkpoints")
+def checkpoint_add(d:dict,p=Depends(principal)):
+    if not d.get("title"):raise HTTPException(400,"title required")
+    pid=d.get("project_id")
+    with DB.session() as c:
+        if pid:owned_project(c,pid,p["tenant"])
+        # Store checkpoint state only for the authenticated tenant.
+        state=d.get("state",{});i=uid();t=now();dg=digest(state)
+        c.execute("INSERT INTO checkpoints(id,project_id,title,state_json,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?,?)",(i,pid,d["title"],canonical(state),t,dg,p["tenant"]))
+        return {"id":i,"digest":dg,"created_at":t}
+@app.get("/api/checkpoints")
+def checkpoints(p=Depends(principal)):
+    with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM checkpoints WHERE tenant_id=? ORDER BY created_at DESC",(p["tenant"],))]
+@app.post("/api/checkpoints/{i}/restore")
+def checkpoint_restore(i:str,p=Depends(principal)):
+    with DB.session() as c:
+        r=c.execute("SELECT * FROM checkpoints WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone()
+        if not r:raise HTTPException(404,"not found")
+        s=json.loads(r["state_json"])
+        if digest(s)!=r["digest"]:raise HTTPException(409,"integrity failure")
+        return {"verified":True,"state":s,"digest":r["digest"]}
+
+@app.get("/api/export")
+def export_data(p=Depends(principal)):
+    with DB.session() as c:
+        data={}
+        for table in ("projects","memories","memory_versions","entities","relationships","checkpoints","audit"):
+            cols={x["name"] for x in c.execute(f"PRAGMA table_info({table})")}
+            data[table]=[rowdict(r) for r in c.execute(f"SELECT * FROM {table} WHERE tenant_id=?",(p["tenant"],))] if "tenant_id" in cols else []
+        payload={"format":"fmcs-core-export","schema_version":2,"tenant_id":p["tenant"],"exported_at":now(),"data":data}
+        return {"payload":payload,"sha256":digest(payload)}
+@app.get("/api/audit")
+def audit_list(limit:int=Query(100,ge=1,le=1000),p=Depends(principal)):
+    with DB.session() as c:return [rowdict(r) for r in c.execute("SELECT * FROM audit WHERE tenant_id=? ORDER BY id DESC LIMIT ?",(p["tenant"],limit))]
