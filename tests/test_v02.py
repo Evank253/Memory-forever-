@@ -91,7 +91,7 @@ def test_import_encrypts_legacy_plaintext_at_rest():
     assert response.status_code == 200, response.text
     with DB.session() as c:
         stored = c.execute("SELECT content FROM memories WHERE id=? AND tenant_id=?",
-                           (created["id"], client.get("/api/me", headers=destination).json()["tenant_id"])).fetchone()
+                           ("imported-legacy-memory", client.get("/api/me", headers=destination).json()["tenant_id"])).fetchone()
     assert stored is not None
     assert stored["content"] != "legacy plaintext body"
     assert decrypt_text(stored["content"]) == "legacy plaintext body"
