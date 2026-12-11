@@ -1,25 +1,25 @@
-# FMCS-CORE-001 — Distribution Edition
+# Memory Forever — FMCS-CORE
+Version **0.2.1 development fix release**.
 
-Version **0.2.0 development hardening release**. This is a separate public distribution project and does not contain the user's private FMCS implementation.
+This is the independent distribution edition. The private FMCS implementation is not included. The v0.2.0 baseline remains preserved in Git history and the v0.1.0 source archive remains in the repository.
 
-## Preserve / lineage
-The prior `0.1.0` ZIP is included byte-for-byte under `preserved-baseline/`. The v0.1 source tree is copied forward as the base; the new release adds hardening modules and a new API. The private FMCS source was not used.
-
-## Quick start
+## Install
 Python 3.11+:
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt
-python -m fmcs.cli init
-python -m fmcs.cli serve
+pip install -e ".[dev]"
+fmcs init
 ```
-Then open `http://127.0.0.1:8000`, register a workspace through `POST /api/register`, and use the returned bearer token. API docs are at `/docs`.
+Load the generated local `.env` into your shell, then run `fmcs serve`. Open `http://127.0.0.1:8000`, create an account, and sign in. Protect the local `.env` file and never commit it.
 
-`fmcs init` creates a local `.env` if absent. Load it into your shell before starting the server (for example, `set -a; . ./.env; set +a`). Keep `.env` private and out of version control.
+## v0.2.1 fixes
+- Restores the installable `fmcs/` Python package expected by setuptools and the CLI.
+- Adds the missing tenant-scoped, digest-checked, non-overwriting JSON import endpoint.
+- Returns decrypted memory content only through authenticated tenant-scoped reads.
+- Blocks reassignment of a memory to another tenant's project.
+- Repairs dashboard registration/login and aligns dashboard search, import, and export calls with the API.
+- Adds regression tests under the configured `tests/` directory.
 
-## Added in 0.2.0
-Tenant accounts, signed sessions, password hashing, encrypted memory bodies, review-only extraction candidates, duplicate/contradiction review, ranked lexical retrieval, project handoffs, opt-in model adapters, SQLite backup/restore helpers, and a separate-process backup scheduler.
-
-## Important
-This is **not yet production-ready**. See `docs/RELEASE_STATUS.md` and `docs/SECURITY.md`. In particular, TLS, rate limiting, account recovery, MFA, PostgreSQL/HA, vector search, migration tooling, live-provider contract tests, independent security audit, and load/disaster-recovery testing remain outstanding.
+## Status
+Development build only. Not production-ready or security-certified. TLS, rate limiting, account recovery, MFA, production database operations, independent security review, and load/disaster-recovery testing remain outstanding.
