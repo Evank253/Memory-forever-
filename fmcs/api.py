@@ -39,7 +39,7 @@ def register(d:dict):
     if "@" not in email: raise HTTPException(400,"Valid email required")
     try: ph=hash_password(password)
     except ValueError as e: raise HTTPException(400,str(e))
-    tid,uid_=uid(),uid_ if False else None
+    tid=uid()
     user_id=uid(); t=now()
     with DB.session() as c:
         c.execute("INSERT INTO tenants VALUES(?,?,?)",(tid,name,t))
@@ -85,7 +85,12 @@ def memories(project_id:str|None=None,layer:str|None=None,limit:int=Query(200,ge
         if layer not in LAYERS:raise HTTPException(400,"invalid layer")
         q+=" AND layer=?";a.append(layer)
     q+=" ORDER BY updated_at DESC LIMIT ?";a.append(limit)
-    with DB.session() as c:return [serialize(r) for r in c.execute(q,a)]
+    with DB.session() as c:
+        rows=[serialize(r) for r in c.execute(q,a)]
+        for row in rows:
+            try: row["content"]=decrypt_text(row["content"])
+            except Exception: row["content"]="[unavailable: encryption key mismatch or legacy plaintext]"
+        return rows
 @app.post("/api/memories")
 def memory_add(d:dict,p=Depends(principal)):
     if not d.get("title") or not d.get("content"):raise HTTPException(400,"title and content required")
@@ -98,6 +103,7 @@ def memory_add(d:dict,p=Depends(principal)):
             r=create_memory(c,d)
             c.execute("UPDATE memories SET tenant_id=? WHERE id=?",(p["tenant"],r["id"]))
             c.execute("UPDATE memory_versions SET tenant_id=? WHERE memory_id=?",(p["tenant"],r["id"]))
+            c.execute("UPDATE audit SET tenant_id=? WHERE object_id=?",(p["tenant"],r["id"]))
             return {**r,"content":"[encrypted]"}
     except ValueError as e:raise HTTPException(400,str(e))
 @app.get("/api/memories/{i}")
@@ -115,6 +121,8 @@ def memory_patch(i:str,d:dict,p=Depends(principal)):
         r=c.execute("SELECT * FROM memories WHERE id=? AND tenant_id=?",(i,p["tenant"])).fetchone()
         if not r:raise HTTPException(404,"not found")
         patch=dict(d)
+        if patch.get("project_id"):
+            owned_project(c,patch["project_id"],p["tenant"])
         if "content" in patch:patch["content"]=encrypt_text(patch["content"])
         try:
             updated=update_memory(c,i,patch)
