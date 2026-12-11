@@ -75,6 +75,7 @@ def project_add(d:dict,p=Depends(principal)):
     with DB.session() as c:
         c.execute("INSERT INTO projects(id,name,description,status,created_at,updated_at,tenant_id) VALUES(?,?,?,?,?,?,?)",(i,d["name"],d.get("description",""),"active",t,t,p["tenant"]))
         audit(c,"create","project",i,{"tenant":p["tenant"]})
+        c.execute("UPDATE audit SET tenant_id=? WHERE object_id=? AND tenant_id IS NULL",(p["tenant"],i))
         return rowdict(c.execute("SELECT * FROM projects WHERE id=?",(i,)).fetchone())
 
 @app.get("/api/memories")
@@ -127,6 +128,7 @@ def memory_patch(i:str,d:dict,p=Depends(principal)):
         try:
             updated=update_memory(c,i,patch)
             c.execute("UPDATE memory_versions SET tenant_id=? WHERE memory_id=?",(p["tenant"],i))
+            c.execute("UPDATE audit SET tenant_id=? WHERE object_id=? AND tenant_id IS NULL",(p["tenant"],i))
             return {**updated,"content":"[encrypted]"}
         except ValueError as e:raise HTTPException(400,str(e))
 @app.delete("/api/memories/{i}")
@@ -154,8 +156,11 @@ def intelligence_review(p=Depends(principal)):
 @app.get("/api/search")
 def search(q:str=Query(...,min_length=1),limit:int=Query(50,ge=1,le=200),p=Depends(principal)):
     with DB.session() as c: rows=[serialize(r) for r in c.execute("SELECT * FROM memories WHERE tenant_id=? AND status='active'",(p["tenant"],))]
+    for row in rows:
+        try: row["content"]=decrypt_text(row["content"])
+        except Exception: row["content"]=""
     ranked=rank_lexical(q,rows)
-    return [{"id":r["id"],"title":r["title"],"layer":r["layer"],"confidence":r["confidence"],"importance":r["importance"],"snippet":"[encrypted content]"} for r in ranked[:limit]]
+    return [{"id":r["id"],"title":r["title"],"layer":r["layer"],"confidence":r["confidence"],"importance":r["importance"],"snippet":r["content"][:240]} for r in ranked[:limit]]
 
 @app.post("/api/handoffs")
 def handoff_add(d:dict,p=Depends(principal)):
@@ -249,6 +254,9 @@ def import_data(body:dict,p=Depends(principal)):
             if item.get("layer") not in LAYERS or item.get("provenance") not in PROVENANCE or item.get("confidence") not in CONFIDENCE:
                 raise HTTPException(400,"Invalid memory metadata")
             tags=item.get("tags",[])
+            if isinstance(tags,str):
+                try: tags=json.loads(tags)
+                except Exception: raise HTTPException(400,"Invalid memory tags")
             if not isinstance(tags,list):
                 raise HTTPException(400,"Invalid memory tags")
             c.execute("""INSERT INTO memories(id,project_id,layer,title,content,provenance,confidence,source_ref,importance,tags,created_at,updated_at,version,status,digest,tenant_id)
