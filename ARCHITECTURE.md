@@ -1,0 +1,2 @@
+# Architecture
+FastAPI API + SQLite persistence + static browser UI. Five memory layers are explicit enum values. Projects group memory and checkpoint records. Each memory update creates a historical version snapshot. Checkpoints and exports use SHA-256 digests. The current continuity mechanism is project-scoped retrieval and explicit checkpoint restoration; it does not autonomously infer projects or create LLM summaries. Provider adapters and vector search are future extension points.

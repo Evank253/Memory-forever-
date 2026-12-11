@@ -1,0 +1,92 @@
+[
+  {
+    "path": ".env.example",
+    "bytes": 84,
+    "sha256": "78567bd218e954b513ae2fd3a5e094ab8b3aa72d971c332dc01fe2ced343be8e"
+  },
+  {
+    "path": ".gitignore",
+    "bytes": 56,
+    "sha256": "e35aca2e067a07de524f6f270a2390eac0703371007c2f192be4e6304b81e6c3"
+  },
+  {
+    "path": "README.md",
+    "bytes": 1222,
+    "sha256": "459175e66e398db70554df58baedefded987efb3d76814c79e1b4addb7c96d03"
+  },
+  {
+    "path": "SHA256-MANIFEST.json",
+    "bytes": 2502,
+    "sha256": "0c1f863153d11d11c2ee440681ec9af342e659f4caba2a418f6ae66822a208c9"
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "bytes": 491,
+    "sha256": "3062a2b8bddb2423105ffa0d0348aa69168f04694d24de18d4e9e9e138e18024"
+  },
+  {
+    "path": "docs/RELEASE_STATUS.md",
+    "bytes": 649,
+    "sha256": "05738fd4f25ac4a0756bad9954185831d07e7d65621a740099ae2c10180fc6ef"
+  },
+  {
+    "path": "docs/SECURITY.md",
+    "bytes": 614,
+    "sha256": "49f8dd08df57163c15b3dbe510fd72d42b838a2e823d76f14349ad33e0520250"
+  },
+  {
+    "path": "fmcs/__init__.py",
+    "bytes": 22,
+    "sha256": "91447944015cec709e8aa7655f7e9d64e1e4508e7023a57fe3746911c0fc6fed"
+  },
+  {
+    "path": "fmcs/__main__.py",
+    "bytes": 29,
+    "sha256": "cf7390a2508a0fcad4777a4a629fc5212ab655cb45845975995f835676a834e3"
+  },
+  {
+    "path": "fmcs/api.py",
+    "bytes": 8739,
+    "sha256": "9dcf7cd37d51ca064146bfb73e1eb2108b893064e6fe951bc308c6cdc934bd82"
+  },
+  {
+    "path": "fmcs/cli.py",
+    "bytes": 814,
+    "sha256": "9740c41d4b38bec3e9529d156800fe2f8e17f91c9e862815320f6ee7f88c24bf"
+  },
+  {
+    "path": "fmcs/core.py",
+    "bytes": 3933,
+    "sha256": "2d7448bba46fb01520e207691585545f93168eac1958cc8425740ae9d9a7ce12"
+  },
+  {
+    "path": "fmcs/db.py",
+    "bytes": 2419,
+    "sha256": "a74cb5e2908c378a27d232bd893e493416f1aaac30dc40c32b0411ecc491ed3b"
+  },
+  {
+    "path": "pyproject.toml",
+    "bytes": 252,
+    "sha256": "072cde3123598184b552f07bc5f9af9d91127c77f931033935cc3820b6164543"
+  },
+  {
+    "path": "requirements-dev.txt",
+    "bytes": 48,
+    "sha256": "b1c730fff5c99e79a03a930bdb247fa76f4879d9d1b68a905e253fded7e057cf"
+  },
+  {
+    "path": "requirements.txt",
+    "bytes": 45,
+    "sha256": "ead3ec721aebe45a3d77ed9e5f140bd2cedbf391c76f02ceaea6be242857dcec"
+  },
+  {
+    "path": "tests/test_core.py",
+    "bytes": 1205,
+    "sha256": "89266107d55c5d08d6ea552830b5b3d9c346200d733f49cd7942dfc1811c01dc"
+  },
+  {
+    "path": "web/index.html",
+    "bytes": 6415,
+    "sha256": "51ba49f0a26c7a2d3420b8d6ebb0dce1b85a1a697b23bf52f61edfcfe68a11f3"
+  }
+]
