@@ -290,9 +290,14 @@ def import_data(body:dict,p=Depends(principal)):
                 except Exception as exc: raise HTTPException(400,"Invalid memory tags") from exc
             if not isinstance(tags,list): raise HTTPException(400,"Invalid memory tags")
             content=_import_memory_content(item.get("content"))
+            created_at=item.get("created_at") or now()
+            updated_at=item.get("updated_at") or created_at
+            version_number=int(item.get("version",1))
+            importance=max(1,min(5,int(item.get("importance",3))))
+            memory_digest=digest({"id":item["id"],"project_id":pid,"layer":item["layer"],"title":item["title"],"content":content,"provenance":item["provenance"],"confidence":item["confidence"],"source_ref":item.get("source_ref"),"importance":importance,"tags":tags,"created_at":created_at,"updated_at":updated_at,"version":version_number,"status":item.get("status","active")})
             c.execute("""INSERT INTO memories(id,project_id,layer,title,content,provenance,confidence,source_ref,importance,tags,created_at,updated_at,version,status,digest,tenant_id)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (item["id"],pid,item["layer"],item["title"],content,item["provenance"],item["confidence"],item.get("source_ref"),item.get("importance",3),canonical(tags),item.get("created_at") or now(),item.get("updated_at") or now(),item.get("version",1),item.get("status","active"),item.get("digest") or digest({"id":item["id"],"content":content}),p["tenant"]))
+                (item["id"],pid,item["layer"],item["title"],content,item["provenance"],item["confidence"],item.get("source_ref"),importance,canonical(tags),created_at,updated_at,version_number,item.get("status","active"),memory_digest,p["tenant"]))
             counts["memories_imported"]+=1
 
         imported_memory_ids={r["id"] for r in c.execute("SELECT id FROM memories WHERE tenant_id=?",(p["tenant"],))}
@@ -304,8 +309,11 @@ def import_data(body:dict,p=Depends(principal)):
                 counts["skipped"]+=1
                 continue
             snapshot=_import_snapshot(version.get("snapshot"))
+            snapshot_data=json.loads(snapshot)
+            digest_fields=("id","project_id","layer","title","content","provenance","confidence","source_ref","importance","tags","created_at","updated_at","version","status")
+            version_digest=digest({k:snapshot_data.get(k) for k in digest_fields})
             c.execute("INSERT INTO memory_versions(memory_id,version,snapshot,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?)",
-                (version["memory_id"],version["version"],snapshot,version.get("created_at") or now(),version.get("digest") or digest(snapshot),p["tenant"]))
+                (version["memory_id"],version["version"],snapshot,version.get("created_at") or now(),version_digest,p["tenant"]))
             counts["memory_versions_imported"]+=1
 
         for item in data.get("entities",[]):
@@ -350,6 +358,22 @@ def import_data(body:dict,p=Depends(principal)):
             c.execute("INSERT INTO checkpoints(id,project_id,title,state_json,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?,?)",
                 (item["id"],pid,item["title"],canonical(state),item.get("created_at") or now(),item["digest"],p["tenant"]))
             counts["checkpoints_imported"]+=1
+
+        for item in data.get("handoffs",[]):
+            if not isinstance(item,dict) or not item.get("id") or not item.get("project_id") or not isinstance(item.get("packet"),str):
+                raise HTTPException(400,"Invalid handoff record")
+            if not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(item["project_id"],p["tenant"])).fetchone():
+                raise HTTPException(400,"Handoff references a project unavailable to this tenant")
+            try: packet=json.loads(item["packet"])
+            except Exception as exc: raise HTTPException(400,"Invalid handoff packet") from exc
+            if not isinstance(packet,dict) or packet.get("id")!=item["id"] or packet.get("project_id")!=item["project_id"] or not verify_handoff(packet):
+                raise HTTPException(400,"Handoff integrity verification failed")
+            if c.execute("SELECT 1 FROM handoffs WHERE id=?",(item["id"],)).fetchone():
+                counts["skipped"]+=1
+                continue
+            c.execute("INSERT INTO handoffs(id,tenant_id,project_id,packet,created_at) VALUES(?,?,?,?,?)",
+                (item["id"],p["tenant"],item["project_id"],canonical(packet),item.get("created_at") or now()))
+            counts["handoffs_imported"]+=1
 
         for item in data.get("audit",[]):
             if not isinstance(item,dict) or not item.get("action") or not item.get("object_type"):
