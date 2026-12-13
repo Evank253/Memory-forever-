@@ -14,7 +14,7 @@ def main():
     if a.cmd=="init":
         Database()
         env=Path(".env")
-        if not env.exists(): env.write_text("FMCS_SESSION_SECRET="+secrets.token_urlsafe(48)+"\\nFMCS_MASTER_KEY="+generate_master_key()+"\\nFMCS_ALLOW_LOCAL_DEV_TOKEN=false\\n")
+        if not env.exists(): env.write_text("FMCS_SESSION_SECRET="+secrets.token_urlsafe(48)+"\nFMCS_MASTER_KEY="+generate_master_key()+"\nFMCS_ALLOW_LOCAL_DEV_TOKEN=false\n")
         print("Database initialized. A local .env was created if one did not exist. Protect it; do not commit it.")
     elif a.cmd=="generate-master-key": print(generate_master_key())
     elif a.cmd=="backup":
