@@ -10,7 +10,7 @@ from .intelligence import extract_candidates, find_duplicates, find_contradictio
 from .continuity import build_handoff, verify_handoff
 
 DB=Database()
-app=FastAPI(title="FMCS-CORE",version="0.2.1")
+app=FastAPI(title="Memory Forever",version="0.3.0")
 
 def principal(p=Depends(current_principal)): return p
 def owned_project(c, pid, tenant):
@@ -31,7 +31,7 @@ def init_schema():
 init_schema()
 
 @app.get("/api/health")
-def health(): return {"status":"ok","product":"FMCS-CORE","version":"0.2.1","mode":"development-hardening"}
+def health(): return {"status":"ok","product":"Memory Forever","version":"0.3.0","mode":"development-hardening"}
 
 @app.post("/api/register")
 def register(d:dict):
@@ -209,7 +209,7 @@ def checkpoint_restore(i:str,p=Depends(principal)):
 def export_data(p=Depends(principal)):
     with DB.session() as c:
         data={}
-        for table in ("projects","memories","memory_versions","entities","relationships","checkpoints","audit"):
+        for table in ("projects","memories","memory_versions","entities","relationships","checkpoints","audit","handoffs"):
             cols={x["name"] for x in c.execute(f"PRAGMA table_info({table})")}
             data[table]=[rowdict(r) for r in c.execute(f"SELECT * FROM {table} WHERE tenant_id=?",(p["tenant"],))] if "tenant_id" in cols else []
         payload={"format":"fmcs-core-export","schema_version":2,"tenant_id":p["tenant"],"exported_at":now(),"data":data}
@@ -253,7 +253,7 @@ def import_data(body:dict,p=Depends(principal)):
     data=payload.get("data")
     if not isinstance(data,dict):
         raise HTTPException(400,"Export data is missing")
-    tables=("projects","memories","memory_versions","entities","relationships","checkpoints","audit")
+    tables=("projects","memories","memory_versions","entities","relationships","checkpoints","audit","handoffs")
     for table in tables:
         if table in data and not isinstance(data[table],list):
             raise HTTPException(400,"Invalid export table: "+table)
