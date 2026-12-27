@@ -58,6 +58,17 @@ jobs:
         run: |
           test -n "$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
           test -n "$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)"
+      - name: Smoke-test installed wheel
+        run: |
+          mkdir -p /tmp/memory-forever-wheel-test
+          python -m pip install --no-deps --target /tmp/memory-forever-wheel-test dist/*.whl
+          PYTHONPATH=/tmp/memory-forever-wheel-test python -c "import fmcs; import fmcs.api; print(fmcs.api.app.version)"
+      - name: Upload installable distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-forever-distribution-python-${{ matrix.python-version }}
+          path: dist/*
+          if-no-files-found: error
 
   security-audit:
     name: Dependency and static security audit
