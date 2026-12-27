@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache",
-            "build", "dist", "qualification-results"}
+            "build", "dist", "qualification-results", "data", "backups"}
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -31,6 +31,8 @@ def source_manifest(root: Path) -> list[dict]:
     files = []
     for path in sorted(root.rglob("*")):
         if not path.is_file() or any(part in EXCLUDED for part in path.relative_to(root).parts):
+            continue
+        if path.name in {".env", ".env.local", ".env.production"} or path.suffix in {".sqlite", ".sqlite3", ".db"}:
             continue
         if path.is_symlink():
             continue
