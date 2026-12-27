@@ -1,87 +1,101 @@
 # Production Readiness Audit — Memory Forever
 
-**Audit baseline:** branch `work/v0.3.0` as copied to `production-hardening/v0.3.0` on 2026-12-27.  
-**Product:** FMCS-CORE-001 / Memory Forever distribution edition.  
-**Disposition:** NOT PRODUCTION READY — audit in progress.  
-**Private FMCS boundary:** This audit concerns only the public distributable repository. It does not inspect, import, or authorize changes to private FMCS/PICS material.
+**Scope:** public distribution repository `Evank253/Memory-forever-` only. Private FMCS/PICS/MNO systems are excluded.
+**Audit branch:** `production-hardening/v0.3.0`.
+**Package version:** 0.2.1 development candidate.
+**Disposition:** NOT PRODUCTION READY; independent qualification preparation is in progress.
 
-## Evidence inspected
+## Repository and lineage
 
-- Repository: `Evank253/Memory-forever-`
-- Default branch observed: `Python-3` (v0.2.0 development line).
-- Separate working branch observed: `work/v0.3.0` (README identifies v0.2.1 development fix release; API reports 0.3.0).
-- New audit branch: `production-hardening/v0.3.0`, created from `work/v0.3.0`.
-- Source files inspected: README, pyproject, API, database, core, security, backup, CLI, intelligence, continuity, dashboard, and current tests.
-- Existing test file contains eight test functions. A prior report in the repository records five passing tests for an earlier snapshot; that is not evidence for this branch's current eight-test snapshot.
-- No tests have been run as part of this audit yet.
+- The repository is public; default branch is `Python-3`.
+- Work was started on a separate branch based on `work/v0.3.0`; neither the default branch nor preserved historical releases were overwritten.
+- The package metadata, README, API metadata, and health response are now aligned to package version 0.2.1 on this branch.
+- This branch is not yet a tagged release and has not been merged into the default branch.
+- No license file was found during this audit. Public visibility does not grant redistribution or commercial-use rights. A license decision is required before presenting this as freely reusable software.
 
-## Release identity inconsistencies
+## Work completed on this branch
 
-1. README identifies v0.2.1 while `pyproject.toml` identifies v0.2.1 and `fmcs/api.py` reports 0.3.0.
-2. Default branch `Python-3` is not the same development line as `work/v0.3.0`.
-3. The README references `docs/RELEASE_STATUS.md` and `docs/SECURITY.md`, but those paths were not present on the inspected `work/v0.3.0` branch.
-4. The preserved v0.1.0 archive and earlier Git history must remain intact; this work is additive on a new branch.
+- Added a production-readiness audit and acceptance gates.
+- Added an independent qualification procedure and threat model.
+- Added a self-contained qualification runner that emits reports on test failures/timeouts, captures source hashes, and uses synthetic test credentials rather than inheriting FMCS production secrets.
+- Added nine independent API/security/data-integrity regression tests.
+- Hardened SQLite backup artifact permissions where supported.
+- Changed backup restoration to use a unique temporary file and atomic hard-link creation; an existing destination is refused rather than replaced. Filesystems that do not support hard links fail closed.
+- Added GitHub Actions test/package matrix for Python 3.11, 3.12, and 3.13, plus dependency and static security audit jobs.
+- Updated public installation and qualification instructions for Windows, Linux, and macOS.
 
-## Confirmed implementation risks requiring remediation or qualification
+These are source changes only. They have not yet been executed by CI or independently reproduced. Implementation is not the same as verification.
 
-### Security and identity
-- Registration and login have no visible rate limiting, abuse controls, email verification, MFA, or account recovery.
-- Session tokens have no revocation/session registry or refresh/rotation workflow.
-- Browser dashboard stores bearer credentials in `localStorage`; an XSS compromise can expose the token.
-- Login searches by email across tenants while the schema only enforces uniqueness per tenant. Duplicate email addresses across tenants make account selection ambiguous.
-- User/tenant lifecycle controls (disable, delete, revoke sessions) are not implemented in the inspected API.
-- Security headers, deployment TLS policy, trusted-proxy rules, and production CORS policy are not established.
+## Outstanding risks
 
-### Tenant isolation and data integrity
-- Tenant columns are added at runtime with ad-hoc `ALTER TABLE` statements; there is no versioned migration framework or recorded migration state.
-- Existing v0.1 records receive nullable tenant IDs and no explicit, reviewable ownership migration is provided.
-- Entity and relationship tables exist, but a complete tenant-scoped CRUD API was not found in the inspected route set.
-- Every data-access path, including export, import, audit, relationships, versions, checkpoints, handoffs, and administrative paths, needs adversarial cross-tenant tests.
-- Import validates a digest, which detects accidental modification but does not establish authenticity or trusted origin.
-- Data deletion, retention, and tenant export/erasure policy are not complete.
+### Identity and authentication
+- No rate limiting, abuse detection, email verification, MFA/passkeys, account recovery, account disable, or session revocation lifecycle is implemented and qualified.
+- Bearer sessions have no server-side revocation registry or refresh/rotation workflow.
+- User email uniqueness is per tenant, while login searches across tenants; duplicate emails can make identity resolution ambiguous.
+- The browser UI stores bearer tokens in `localStorage`; XSS could expose active tokens.
+- Password hashing and signed token code require independent cryptographic and configuration review.
 
-### Storage, encryption, and recovery
-- SQLite is the only implemented database backend; production multi-instance/high-availability operation is not provided.
+### Tenant isolation and API completeness
+- Tenant filters exist on several API routes, but exhaustive adversarial cross-tenant coverage across every table, resource, import, export, and version path is not complete.
+- Entity and relationship tables are present but complete tenant-scoped CRUD and lifecycle behavior is not established.
+- Audit, entity, relationship, handoff, checkpoint, and memory-version paths require systematic negative authorization tests.
+- Import digests detect accidental changes; they do not authenticate the exporter or establish provenance.
+
+### Storage and recovery
+- SQLite is the only implemented backend; multi-instance/high-availability operation is not established.
+- Tenant columns are currently added by startup-time ad-hoc ALTER statements; a versioned migration framework and tested upgrade paths are still required.
 - Memory bodies are encrypted, but titles, tags, provenance, timestamps, relationships, and other metadata remain plaintext.
-- A single master key is used; key rotation, versioned key envelopes, recovery procedures, and tested migration between keys are absent.
-- Backup manifests are adjacent mutable files; no authenticated signing or immutable off-host backup policy exists.
-- Backup restore currently uses replacement semantics for an existing destination; safe restore must not silently overwrite an existing database.
-- Backup confidentiality, restrictive permissions, retention, off-host replication, and disaster-recovery objectives require implementation and tests.
-- Scheduler lacks demonstrated locking, retention, alerting, and failure escalation.
+- Key rotation, versioned key envelopes, escrow/recovery, and tested migration between keys are absent.
+- Backup manifests are mutable adjacent files and are not signed; backup encryption and immutable off-host retention are not established.
+- Restore now refuses an existing destination and attempts atomic creation; this change still needs execution on supported operating systems/filesystems.
+- Scheduler locking, retention, monitoring, and failure escalation are not verified.
 
-### Reliability and operations
-- Startup performs database initialization/migration at module import time.
-- Database connection policy, busy timeout, WAL, health/readiness distinction, graceful shutdown, and multi-process behavior require work.
-- No established production deployment profile, secret-manager integration, observability, alerting, resource limits, or operational runbooks were found.
+### Operations and product completeness
+- Startup performs schema initialization at module import time.
+- Busy timeout, WAL, graceful shutdown, concurrency behavior, health/readiness separation, and multi-process safety need work.
+- Production TLS/reverse-proxy, security headers, CSP, deployment profiles, secrets-manager integration, monitoring, alerting, resource limits, and incident runbooks remain incomplete.
 - No load, concurrency, fault-injection, restore-drill, or disaster-recovery evidence exists.
+- Optional provider adapters need live-provider contract tests, privacy controls, retry budgets, normalized errors, and clear user consent.
+- Heuristic extraction, duplicate detection, and contradiction detection remain review aids—not semantic truth systems.
 
-### Intelligence and provider integrations
-- Extraction is deterministic heuristic candidate generation, not a qualified semantic extraction system; it correctly requires human approval.
-- Duplicate and contradiction detection are heuristics and must remain review suggestions, not truth decisions.
-- Provider adapters use fixed model identifiers and lack demonstrated live-provider contract tests, retry budgets, privacy controls, and normalized error handling.
-- The embeddings table is not evidence of a working vector retrieval implementation.
+## Qualification evidence status
 
-## Required production gates
+| Area | Status |
+|---|---|
+| Repository/source inspection | TESTED by inspection; scope limited to fetched files |
+| New qualification test suite | IMPLEMENTED; NOT_RUN |
+| Python matrix CI | IMPLEMENTED; NOT_RUN |
+| Package build in CI | IMPLEMENTED; NOT_RUN |
+| Static security scan | IMPLEMENTED; NOT_RUN |
+| Dependency audit | IMPLEMENTED; NOT_RUN |
+| Cross-tenant exhaustive qualification | NOT_MEASURED |
+| Session lifecycle qualification | NOT_MEASURED |
+| Key rotation and recovery | NOT_IMPLEMENTED / NOT_MEASURED |
+| Migration/upgrade qualification | NOT_MEASURED |
+| Production deployment qualification | NOT_MEASURED |
+| Independent penetration test | NOT_PERFORMED |
+| Product qualification | NOT_STARTED |
 
-A release cannot be marked production complete until each applicable gate has qualifying evidence:
+## Required release gates
 
-1. **Release integrity:** one authoritative release branch/tag, consistent package/API/README versions, reproducible build, SBOM, hashes, and preserved lineage.
-2. **Functional completeness:** documented API/UI capabilities have implementation and positive/negative tests.
-3. **Tenant isolation:** exhaustive cross-tenant authorization tests for every resource and import/export path.
-4. **Authentication:** hardened password/session lifecycle, rate limiting, revocation, recovery, and explicit deployment policy.
-5. **Data protection:** key management/rotation/recovery, metadata classification, safe export/import, and documented deletion/retention.
-6. **Database operations:** versioned migrations, supported production database configuration, concurrency testing, and recovery compatibility.
-7. **Backup and restore:** non-overwriting restore by default, integrity/authenticity verification, permissions, retention, and successful restore drills.
-8. **Application security:** static analysis, dependency audit, secret scanning, threat model, and independent security review.
-9. **Operations:** TLS/reverse-proxy guidance, secure configuration, health/readiness, logs/metrics, graceful shutdown, resource limits, and incident runbooks.
-10. **Release qualification:** clean-install tests, supported Python matrix, package install tests, end-to-end tests, load/failure tests, and review of all evidence.
+1. Consistent versioned release identity, license, reproducible build, SBOM, hashes, and release lineage.
+2. Full functional tests for every documented API/UI capability.
+3. Exhaustive tenant isolation and authorization tests.
+4. Authentication hardening, abuse protection, revocation, recovery, and account lifecycle.
+5. Data classification, metadata protection, key management/rotation/recovery, and safe deletion/retention.
+6. Versioned migrations and tested upgrades from every supported prior release.
+7. Backup confidentiality, authenticated manifests, immutable off-host copies, and successful restore drills.
+8. Static analysis, dependency audit, secret scanning, threat-model review, and independent security assessment.
+9. TLS/deployment hardening, observability, graceful shutdown, concurrency/load testing, and incident response.
+10. Clean install/upgrade tests on supported platforms and independent reproduction of exact release evidence.
 
 ## Status vocabulary
 
 - `IMPLEMENTED`: source code exists.
 - `TESTED`: a named test was executed.
 - `VERIFIED`: qualifying evidence supports the exact capability and version.
-- `QUALIFIED`: all applicable acceptance criteria passed.
+- `QUALIFIED`: all applicable acceptance criteria passed and were independently reviewed.
 - `NOT_MEASURED`: no qualifying evidence exists.
+- `BLOCKED`: the test could not be performed.
 
-No repository documentation, CI success, or AI review alone establishes production qualification. Findings must be independently reproducible and assessed.
+Neither a successful build nor an AI review alone qualifies the product. Qualification applies only to the exact commit, capability, environment, and evidence reviewed.
