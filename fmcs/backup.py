@@ -63,21 +63,48 @@ def verify_backup(path: str, master_key: str | None = None) -> dict:
             "content_encryption":crypto,"actual_sha256":actual,"manifest":manifest}
 
 def restore_backup(backup_path: str, destination_path: str, master_key: str | None = None) -> dict:
-    check=verify_backup(backup_path,master_key)
-    if not check["valid"]: raise ValueError("Backup integrity verification failed")
-    crypto=check["content_encryption"]
+    """Restore a verified backup without ever replacing an existing destination.
+
+    The temporary file is created beside the destination so the final hard-link
+    operation is atomic and fails if the destination already exists. If the
+    filesystem does not support hard links, restore fails closed.
+    """
+    check = verify_backup(backup_path, master_key)
+    if not check["valid"]:
+        raise ValueError("Backup integrity verification failed")
+    crypto = check["content_encryption"]
     if crypto["encrypted_records"] and not crypto["key_compatible"]:
         raise ValueError("A compatible FMCS_MASTER_KEY is required before restoring encrypted memories")
     if crypto["legacy_plaintext_records"]:
         raise ValueError("Backup contains legacy plaintext memories; migrate and re-encrypt them before restore")
-    dest=Path(destination_path); dest.parent.mkdir(parents=True,exist_ok=True)
-    temp=dest.with_suffix(dest.suffix+".restore.tmp")
+
+    dest = Path(destination_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        raise FileExistsError(f"Restore destination already exists; refusing to overwrite: {dest}")
+    temp = dest.with_name(dest.name + ".restore-" + uuid.uuid4().hex + ".tmp")
     try:
-        shutil.copy2(backup_path,temp)
+        with open(backup_path, "rb") as source, open(temp, "xb") as target:
+            shutil.copyfileobj(source, target)
+            target.flush()
+            os.fsync(target.fileno())
+        try:
+            os.chmod(temp, 0o600)
+        except OSError:
+            pass
         with sqlite3.connect(temp) as db:
-            if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok":
+            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Restored copy failed SQLite integrity_check")
-        os.replace(temp,dest)
+        # os.link is atomic and does not replace an existing destination.
+        # A failure (including unsupported hard links) is intentionally fatal.
+        os.link(temp, dest)
     finally:
-        if temp.exists(): temp.unlink()
-    return {"restored":True,"integrity_check":"ok","content_encryption":crypto,"sha256":check["actual_sha256"]}
+        if temp.exists():
+            temp.unlink()
+    return {
+        "restored": True,
+        "integrity_check": "ok",
+        "content_encryption": crypto,
+        "sha256": check["actual_sha256"],
+        "overwrite_policy": "REFUSE_EXISTING_DESTINATION",
+    }
