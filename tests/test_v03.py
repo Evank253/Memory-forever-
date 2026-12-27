@@ -122,3 +122,36 @@ def test_v03_plaintext_import_reencrypts_and_recalculates_memory_digests():
         "source_ref", "importance", "tags", "created_at", "updated_at", "version", "status",
     )}
     assert version["digest"] == digest(version_payload)
+
+
+def test_export_can_move_memories_between_different_master_keys(monkeypatch):
+    from cryptography.fernet import Fernet
+
+    source = account("portable-key-source")
+    destination = account("portable-key-destination")
+    source_key = os.environ["FMCS_MASTER_KEY"]
+    created = client.post("/api/memories", headers=source, json={
+        "title": "Portable encrypted memory",
+        "content": "This memory must move between installations with different keys.",
+        "layer": "semantic",
+        "provenance": "USER_PROVIDED",
+        "confidence": "SUPPORTED",
+    })
+    assert created.status_code == 200, created.text
+    archive = client.get("/api/export", headers=source)
+    assert archive.status_code == 200, archive.text
+    exported_memory = archive.json()["payload"]["data"]["memories"][0]
+    assert exported_memory["content"] == "This memory must move between installations with different keys."
+
+    destination_key = Fernet.generate_key().decode()
+    monkeypatch.setenv("FMCS_MASTER_KEY", destination_key)
+    imported = client.post("/api/import", headers=destination, json=archive.json())
+    assert imported.status_code == 200, imported.text
+    local_id = imported.json()["id_map"]["memories"][created.json()["id"]]
+    tenant_id = client.get("/api/me", headers=destination).json()["tenant_id"]
+    with DB.session() as connection:
+        row = connection.execute(
+            "SELECT content FROM memories WHERE id=? AND tenant_id=?", (local_id, tenant_id)
+        ).fetchone()
+    assert row is not None
+    assert decrypt_text(row["content"]) == "This memory must move between installations with different keys."
