@@ -7,6 +7,7 @@
 - Encryption and signing secrets.
 - Tenant identifiers and workspace metadata.
 - Exports, backups, handoff packets, and audit history.
+- Plaintext JSON exports containing memory bodies and version snapshots for cross-key portability.
 - Integrity and availability of the local database.
 
 ## Trust boundaries
@@ -48,6 +49,8 @@
 - Human approval required for heuristic extraction candidates.
 - Digest checks on export, checkpoints, handoffs, and backups.
 - The restore helper is being hardened to refuse an existing destination.
+
+Portable JSON export now decrypts memory bodies and version snapshots so another installation can encrypt them under its own key. Export files are plaintext and sensitive; protect them during storage and transfer.
 
 These safeguards are not a complete security boundary and have not been independently qualified.
 
