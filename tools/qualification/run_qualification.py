@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import uuid
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,9 +43,15 @@ def source_manifest(root: Path) -> list[dict]:
 
 def run_command(command: list[str], root: Path, timeout: int) -> dict:
     started = time.monotonic()
-    env = os.environ.copy()
+    # Pass only process essentials; never inherit production FMCS credentials.
+    env = {key: value for key, value in os.environ.items()
+           if key in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE"}}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
+    env["FMCS_ALLOW_LOCAL_DEV_TOKEN"] = "false"
+    env["FMCS_SESSION_SECRET"] = "qualification-only-secret-never-use-in-production"
+    env["FMCS_MASTER_KEY"] = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+    env["FMCS_DB_PATH"] = str(Path(tempfile.mkdtemp(prefix="mf-qualification-")) / "qualification.sqlite3")
     try:
         completed = subprocess.run(
             command, cwd=root, env=env, text=True,
