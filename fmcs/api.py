@@ -213,6 +213,40 @@ def export_data(p=Depends(principal)):
         for table in ("projects","memories","memory_versions","entities","relationships","checkpoints","audit","handoffs"):
             cols={x["name"] for x in c.execute(f"PRAGMA table_info({table})")}
             data[table]=[rowdict(r) for r in c.execute(f"SELECT * FROM {table} WHERE tenant_id=?",(p["tenant"],))] if "tenant_id" in cols else []
+
+        # A portable user export contains plaintext memory bodies so it can be
+        # re-encrypted under a different installation's master key on import.
+        # The downloaded archive is therefore sensitive and must be protected.
+        for memory in data["memories"]:
+            value=memory.get("content","")
+            if isinstance(value,str) and value.startswith("gAAAA"):
+                try:
+                    memory["content"]=decrypt_text(value)
+                except Exception as exc:
+                    raise HTTPException(409,"Memory cannot be exported: encryption key mismatch") from exc
+            tags=memory.get("tags",[])
+            if isinstance(tags,str):
+                try: tags=json.loads(tags)
+                except Exception as exc: raise HTTPException(409,"Memory tags are corrupt") from exc
+            memory["tags"]=tags
+            fields=("id","project_id","layer","title","content","provenance","confidence","source_ref","importance","tags","created_at","updated_at","version","status")
+            memory["digest"]=digest({key:memory.get(key) for key in fields})
+
+        for version in data["memory_versions"]:
+            try:
+                snapshot=json.loads(version["snapshot"]) if isinstance(version.get("snapshot"),str) else dict(version.get("snapshot") or {})
+            except Exception as exc:
+                raise HTTPException(409,"Memory version snapshot is corrupt") from exc
+            value=snapshot.get("content")
+            if isinstance(value,str) and value.startswith("gAAAA"):
+                try:
+                    snapshot["content"]=decrypt_text(value)
+                except Exception as exc:
+                    raise HTTPException(409,"Memory version cannot be exported: encryption key mismatch") from exc
+            version["snapshot"]=canonical(snapshot)
+            fields=("id","project_id","layer","title","content","provenance","confidence","source_ref","importance","tags","created_at","updated_at","version","status")
+            version["digest"]=digest({key:snapshot.get(key) for key in fields})
+
         payload={"format":"fmcs-core-export","schema_version":2,"tenant_id":p["tenant"],"exported_at":now(),"data":data}
         return {"payload":payload,"sha256":digest(payload)}
 @app.get("/api/audit")
