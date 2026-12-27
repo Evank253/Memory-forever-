@@ -50,15 +50,24 @@ def test_v03_handoffs_survive_cross_workspace_export_import():
     imported = client.post("/api/import", headers=destination, json=archive)
     assert imported.status_code == 200, imported.text
     assert imported.json()["handoffs_imported"] == 1
+    destination_project_id = imported.json()["id_map"]["projects"][project["id"]]
+    destination_handoff_id = imported.json()["id_map"]["handoffs"][handoff.json()["id"]]
+    assert destination_project_id != project["id"]
 
     received = client.get("/api/handoffs", headers=destination)
     assert received.status_code == 200
     assert len(received.json()) == 1
     received_id = received.json()[0]["id"]
+    assert received_id == destination_handoff_id
     verified = client.get(f"/api/handoffs/{received_id}/verify", headers=destination)
     assert verified.status_code == 200
     assert verified.json()["valid"] is True
-    assert client.get("/api/projects", headers=destination).json()[0]["id"] == project["id"]
+    assert client.get("/api/projects", headers=destination).json()[0]["id"] == destination_project_id
+    repeated = client.post("/api/import", headers=destination, json=archive)
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["projects_imported"] == 0
+    assert repeated.json()["memories_imported"] == 0
+    assert repeated.json()["handoffs_imported"] == 0
 
 
 def test_v03_plaintext_import_reencrypts_and_recalculates_memory_digests():
@@ -84,14 +93,15 @@ def test_v03_plaintext_import_reencrypts_and_recalculates_memory_digests():
 
     imported = client.post("/api/import", headers=destination, json=archive)
     assert imported.status_code == 200, imported.text
+    local_memory_id = imported.json()["id_map"]["memories"][memory_id]
     tenant_id = client.get("/api/me", headers=destination).json()["tenant_id"]
     with DB.session() as connection:
         row = connection.execute(
-            "SELECT * FROM memories WHERE id=? AND tenant_id=?", (memory_id, tenant_id)
+            "SELECT * FROM memories WHERE id=? AND tenant_id=?", (local_memory_id, tenant_id)
         ).fetchone()
         version = connection.execute(
             "SELECT * FROM memory_versions WHERE memory_id=? AND tenant_id=?",
-            (memory_id, tenant_id),
+            (local_memory_id, tenant_id),
         ).fetchone()
     assert row is not None and version is not None
     assert row["content"] != "Legacy plaintext body for re-encryption."
