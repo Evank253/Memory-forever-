@@ -26,7 +26,7 @@
 - Added GitHub Actions test/package matrix for Python 3.11, 3.12, and 3.13, plus dependency and static security audit jobs.
 - Updated public installation and qualification instructions for Windows, Linux, and macOS.
 
-The code-bearing commit `72e340c9bf86dde0129b0d5aaad397882a7c8926` was exercised by GitHub Actions Quality Gates run `52189032377` (run number 30). All four jobs completed successfully: Python 3.11, 3.12, and 3.13 test/package jobs, plus dependency and static security audit. Each Python job reports 20 passed tests, successful qualification-runner execution, and successful wheel/source distribution builds. `pip-audit --skip-editable` reported no known vulnerabilities; Bandit completed successfully after SQL query allowlists replaced dynamic table-name concatenation. Two subsequent commits changed only these audit/threat-model documents; a GitHub compare confirmed no source-code changes after the tested commit. This is automated project CI evidence, not an independent third-party security certification.
+The code-bearing commit `1409ae0230eed2ec42ba68946b0a34702eabcb63` was exercised by GitHub Actions Quality Gates run `52189322752` (run number 38) and the separate test workflow run `52189322743` (run number 75). All four quality-gate jobs completed successfully: Python 3.11, 3.12, and 3.13 test/package jobs, plus dependency and static security audit. Each Python job reports 20 passed tests, successful qualification-runner execution, successful wheel/source distribution builds, installed-wheel smoke test, and uploaded distribution artifacts. `pip-audit --skip-editable` reported no known vulnerabilities; Bandit passed after SQL query allowlists replaced dynamic table-name concatenation. The Python 3.12 qualification evidence ZIP has SHA-256 `17ed857a519d2b94d15be0645b55a4dcb2c97efddc777259a7b7533c113ac8af`; the installable distribution artifact ZIP has SHA-256 `2855a9426ae772af4bbde0f72eabc9bb6bd086d93b450cd4aa54c459462b6541`. A subsequent commit updating this audit is documentation-only. This is automated project CI evidence, not an independent third-party security certification.
 
 ## Outstanding risks
 
@@ -66,8 +66,8 @@ The code-bearing commit `72e340c9bf86dde0129b0d5aaad397882a7c8926` was exercised
 |---|---|
 | Repository/source inspection | TESTED by inspection; scope limited to fetched files |
 | New qualification test suite | TESTED; 20 passed on Python 3.11, 3.12, and 3.13 |
-| Python matrix CI | PASS on tested code commit `72e340c9bf86dde0129b0d5aaad397882a7c8926` |
-| Package build in CI | PASS; wheel and source archive produced on all three Python versions |
+| Python matrix CI | PASS on tested code commit `1409ae0230eed2ec42ba68946b0a34702eabcb63` |
+| Package build in CI | PASS; wheel/source archive built, installed-wheel smoke-tested, and artifacts uploaded on all three Python versions |
 | Static security scan | PASS; Bandit passed after fixed SQL query allowlists |
 | Dependency audit | PASS; pip-audit reported no known vulnerabilities in installed third-party dependencies |
 | Cross-tenant exhaustive qualification | NOT_MEASURED |
