@@ -23,6 +23,7 @@ def init_schema():
         CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,email TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL,created_at TEXT NOT NULL,UNIQUE(tenant_id,email),FOREIGN KEY(tenant_id) REFERENCES tenants(id));
         CREATE TABLE IF NOT EXISTS handoffs(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,project_id TEXT NOT NULL,packet TEXT NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS memory_embeddings(memory_id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,vector_json TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS import_id_map(tenant_id TEXT NOT NULL,source_tenant_id TEXT NOT NULL,object_type TEXT NOT NULL,source_id TEXT NOT NULL,target_id TEXT NOT NULL,PRIMARY KEY(tenant_id,source_tenant_id,object_type,source_id));
         """)
         # Add tenant columns safely to the v0.1-compatible tables.
         for table in ("projects","memories","memory_versions","entities","relationships","checkpoints","audit"):
@@ -259,27 +260,57 @@ def import_data(body:dict,p=Depends(principal)):
             raise HTTPException(400,"Invalid export table: "+table)
     counts={name+"_imported":0 for name in tables}
     counts["skipped"]=0
+    source_tenant=str(payload.get("tenant_id") or "legacy-unknown-source")
+    id_maps={name:{} for name in ("projects","memories","entities","relationships","checkpoints","handoffs")}
+
     with DB.session() as c:
-        # Import is all-or-nothing: the DB session rolls back on any validation
-        # or key-compatibility failure.
+        def resolve_id(kind, source_id, table):
+            """Map source IDs to destination IDs without crossing tenant ownership."""
+            if not isinstance(source_id,str) or not source_id:
+                raise HTTPException(400,"Invalid "+kind+" identifier")
+            saved=c.execute(
+                "SELECT target_id FROM import_id_map WHERE tenant_id=? AND source_tenant_id=? AND object_type=? AND source_id=?",
+                (p["tenant"],source_tenant,kind,source_id)
+            ).fetchone()
+            if saved:
+                target_id=saved["target_id"]
+            else:
+                existing=c.execute("SELECT tenant_id FROM "+table+" WHERE id=?",(source_id,)).fetchone()
+                if existing is None or existing["tenant_id"]==p["tenant"]:
+                    target_id=source_id
+                else:
+                    target_id=uid()
+                c.execute(
+                    "INSERT INTO import_id_map(tenant_id,source_tenant_id,object_type,source_id,target_id) VALUES(?,?,?,?,?)",
+                    (p["tenant"],source_tenant,kind,source_id,target_id)
+                )
+            existing_target=c.execute("SELECT tenant_id FROM "+table+" WHERE id=?",(target_id,)).fetchone()
+            already_owned=bool(existing_target and existing_target["tenant_id"]==p["tenant"])
+            return target_id,already_owned
+
+        # Projects are imported first so all later foreign references can be remapped.
         for item in data.get("projects",[]):
             if not isinstance(item,dict) or not item.get("id") or not item.get("name"):
                 raise HTTPException(400,"Invalid project record")
-            existing=c.execute("SELECT tenant_id FROM projects WHERE id=?",(item["id"],)).fetchone()
-            if existing:
+            local_id,exists=resolve_id("projects",item["id"],"projects")
+            id_maps["projects"][item["id"]]=local_id
+            if exists:
                 counts["skipped"]+=1
                 continue
             c.execute("INSERT INTO projects(id,name,description,status,created_at,updated_at,tenant_id) VALUES(?,?,?,?,?,?,?)",
-                (item["id"],item["name"],item.get("description",""),item.get("status","active"),item.get("created_at") or now(),item.get("updated_at") or now(),p["tenant"]))
+                (local_id,item["name"],item.get("description",""),item.get("status","active"),item.get("created_at") or now(),item.get("updated_at") or now(),p["tenant"]))
             counts["projects_imported"]+=1
 
         for item in data.get("memories",[]):
             if not isinstance(item,dict) or not item.get("id") or not item.get("title"):
                 raise HTTPException(400,"Invalid memory record")
-            if c.execute("SELECT 1 FROM memories WHERE id=?",(item["id"],)).fetchone():
+            local_id,exists=resolve_id("memories",item["id"],"memories")
+            id_maps["memories"][item["id"]]=local_id
+            if exists:
                 counts["skipped"]+=1
                 continue
-            pid=item.get("project_id")
+            source_pid=item.get("project_id")
+            pid=id_maps["projects"].get(source_pid,source_pid)
             if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
                 raise HTTPException(400,"Memory references a project unavailable to this tenant")
             if item.get("layer") not in LAYERS or item.get("provenance") not in PROVENANCE or item.get("confidence") not in CONFIDENCE:
@@ -294,95 +325,140 @@ def import_data(body:dict,p=Depends(principal)):
             updated_at=item.get("updated_at") or created_at
             version_number=int(item.get("version",1))
             importance=max(1,min(5,int(item.get("importance",3))))
-            memory_digest=digest({"id":item["id"],"project_id":pid,"layer":item["layer"],"title":item["title"],"content":content,"provenance":item["provenance"],"confidence":item["confidence"],"source_ref":item.get("source_ref"),"importance":importance,"tags":tags,"created_at":created_at,"updated_at":updated_at,"version":version_number,"status":item.get("status","active")})
+            memory_digest=digest({"id":local_id,"project_id":pid,"layer":item["layer"],"title":item["title"],"content":content,"provenance":item["provenance"],"confidence":item["confidence"],"source_ref":item.get("source_ref"),"importance":importance,"tags":tags,"created_at":created_at,"updated_at":updated_at,"version":version_number,"status":item.get("status","active")})
             c.execute("""INSERT INTO memories(id,project_id,layer,title,content,provenance,confidence,source_ref,importance,tags,created_at,updated_at,version,status,digest,tenant_id)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (item["id"],pid,item["layer"],item["title"],content,item["provenance"],item["confidence"],item.get("source_ref"),importance,canonical(tags),created_at,updated_at,version_number,item.get("status","active"),memory_digest,p["tenant"]))
+                (local_id,pid,item["layer"],item["title"],content,item["provenance"],item["confidence"],item.get("source_ref"),importance,canonical(tags),created_at,updated_at,version_number,item.get("status","active"),memory_digest,p["tenant"]))
             counts["memories_imported"]+=1
 
-        imported_memory_ids={r["id"] for r in c.execute("SELECT id FROM memories WHERE tenant_id=?",(p["tenant"],))}
         for version in data.get("memory_versions",[]):
-            if not isinstance(version,dict) or version.get("memory_id") not in imported_memory_ids:
+            if not isinstance(version,dict):
+                raise HTTPException(400,"Invalid memory version record")
+            source_memory_id=version.get("memory_id")
+            local_memory_id=id_maps["memories"].get(source_memory_id)
+            if not local_memory_id:
+                # Allow an idempotent import when the matching memory was already mapped.
+                saved=c.execute(
+                    "SELECT target_id FROM import_id_map WHERE tenant_id=? AND source_tenant_id=? AND object_type='memories' AND source_id=?",
+                    (p["tenant"],source_tenant,source_memory_id)
+                ).fetchone()
+                local_memory_id=saved["target_id"] if saved else None
+            if not local_memory_id:
                 counts["skipped"]+=1
                 continue
-            if c.execute("SELECT 1 FROM memory_versions WHERE memory_id=? AND version=?",(version["memory_id"],version.get("version"))).fetchone():
+            if c.execute("SELECT 1 FROM memory_versions WHERE memory_id=? AND version=?",(local_memory_id,version.get("version"))).fetchone():
                 counts["skipped"]+=1
                 continue
-            snapshot=_import_snapshot(version.get("snapshot"))
-            snapshot_data=json.loads(snapshot)
+            snapshot=json.loads(version["snapshot"]) if isinstance(version.get("snapshot"),str) else dict(version.get("snapshot") or {})
+            if not isinstance(snapshot,dict) or not isinstance(snapshot.get("content"),str):
+                raise HTTPException(400,"Memory-version snapshot has no valid content")
+            snapshot["id"]=local_memory_id
+            source_pid=snapshot.get("project_id")
+            snapshot["project_id"]=id_maps["projects"].get(source_pid,source_pid)
+            snapshot["content"]=_import_memory_content(snapshot["content"])
+            snapshot["tenant_id"]=p["tenant"]
+            snapshot_text=canonical(snapshot)
             digest_fields=("id","project_id","layer","title","content","provenance","confidence","source_ref","importance","tags","created_at","updated_at","version","status")
-            version_digest=digest({k:snapshot_data.get(k) for k in digest_fields})
+            version_digest=digest({k:snapshot.get(k) for k in digest_fields})
             c.execute("INSERT INTO memory_versions(memory_id,version,snapshot,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?)",
-                (version["memory_id"],version["version"],snapshot,version.get("created_at") or now(),version_digest,p["tenant"]))
+                (local_memory_id,version["version"],snapshot_text,version.get("created_at") or now(),version_digest,p["tenant"]))
             counts["memory_versions_imported"]+=1
 
         for item in data.get("entities",[]):
             if not isinstance(item,dict) or not item.get("id") or not item.get("name") or not item.get("entity_type"):
                 raise HTTPException(400,"Invalid entity record")
-            pid=item.get("project_id")
-            if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
-                raise HTTPException(400,"Entity references a project unavailable to this tenant")
-            if c.execute("SELECT 1 FROM entities WHERE id=?",(item["id"],)).fetchone():
+            local_id,exists=resolve_id("entities",item["id"],"entities")
+            id_maps["entities"][item["id"]]=local_id
+            if exists:
                 counts["skipped"]+=1
                 continue
+            source_pid=item.get("project_id")
+            pid=id_maps["projects"].get(source_pid,source_pid)
+            if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
+                raise HTTPException(400,"Entity references a project unavailable to this tenant")
             c.execute("INSERT INTO entities(id,project_id,entity_type,name,description,created_at,tenant_id) VALUES(?,?,?,?,?,?,?)",
-                (item["id"],pid,item["entity_type"],item["name"],item.get("description",""),item.get("created_at") or now(),p["tenant"]))
+                (local_id,pid,item["entity_type"],item["name"],item.get("description",""),item.get("created_at") or now(),p["tenant"]))
             counts["entities_imported"]+=1
 
-        tenant_entity_ids={r["id"] for r in c.execute("SELECT id FROM entities WHERE tenant_id=?",(p["tenant"],))}
         for item in data.get("relationships",[]):
             if not isinstance(item,dict) or not item.get("id") or not item.get("source_id") or not item.get("target_id") or not item.get("relation_type"):
                 raise HTTPException(400,"Invalid relationship record")
-            if item["source_id"] not in tenant_entity_ids or item["target_id"] not in tenant_entity_ids:
+            local_source=id_maps["entities"].get(item["source_id"],item["source_id"])
+            local_target=id_maps["entities"].get(item["target_id"],item["target_id"])
+            valid_entities={r["id"] for r in c.execute("SELECT id FROM entities WHERE tenant_id=?",(p["tenant"],))}
+            if local_source not in valid_entities or local_target not in valid_entities:
                 raise HTTPException(400,"Relationship references an entity unavailable to this tenant")
-            if c.execute("SELECT 1 FROM relationships WHERE id=?",(item["id"],)).fetchone():
+            local_id,exists=resolve_id("relationships",item["id"],"relationships")
+            id_maps["relationships"][item["id"]]=local_id
+            if exists:
                 counts["skipped"]+=1
                 continue
             c.execute("INSERT INTO relationships(id,source_id,target_id,relation_type,description,created_at,tenant_id) VALUES(?,?,?,?,?,?,?)",
-                (item["id"],item["source_id"],item["target_id"],item["relation_type"],item.get("description",""),item.get("created_at") or now(),p["tenant"]))
+                (local_id,local_source,local_target,item["relation_type"],item.get("description",""),item.get("created_at") or now(),p["tenant"]))
             counts["relationships_imported"]+=1
 
         for item in data.get("checkpoints",[]):
             if not isinstance(item,dict) or not item.get("id") or not item.get("title"):
                 raise HTTPException(400,"Invalid checkpoint record")
-            pid=item.get("project_id")
+            local_id,exists=resolve_id("checkpoints",item["id"],"checkpoints")
+            id_maps["checkpoints"][item["id"]]=local_id
+            if exists:
+                counts["skipped"]+=1
+                continue
+            source_pid=item.get("project_id")
+            pid=id_maps["projects"].get(source_pid,source_pid)
             if pid and not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
                 raise HTTPException(400,"Checkpoint references a project unavailable to this tenant")
             try: state=json.loads(item["state_json"]) if isinstance(item["state_json"],str) else item["state_json"]
             except Exception as exc: raise HTTPException(400,"Invalid checkpoint state") from exc
             if digest(state)!=item.get("digest"):
                 raise HTTPException(400,"Checkpoint state digest mismatch")
-            if c.execute("SELECT 1 FROM checkpoints WHERE id=?",(item["id"],)).fetchone():
-                counts["skipped"]+=1
-                continue
             c.execute("INSERT INTO checkpoints(id,project_id,title,state_json,created_at,digest,tenant_id) VALUES(?,?,?,?,?,?,?)",
-                (item["id"],pid,item["title"],canonical(state),item.get("created_at") or now(),item["digest"],p["tenant"]))
+                (local_id,pid,item["title"],canonical(state),item.get("created_at") or now(),item["digest"],p["tenant"]))
             counts["checkpoints_imported"]+=1
 
         for item in data.get("handoffs",[]):
             if not isinstance(item,dict) or not item.get("id") or not item.get("project_id") or not isinstance(item.get("packet"),str):
                 raise HTTPException(400,"Invalid handoff record")
-            if not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(item["project_id"],p["tenant"])).fetchone():
-                raise HTTPException(400,"Handoff references a project unavailable to this tenant")
             try: packet=json.loads(item["packet"])
             except Exception as exc: raise HTTPException(400,"Invalid handoff packet") from exc
             if not isinstance(packet,dict) or packet.get("id")!=item["id"] or packet.get("project_id")!=item["project_id"] or not verify_handoff(packet):
                 raise HTTPException(400,"Handoff integrity verification failed")
-            if c.execute("SELECT 1 FROM handoffs WHERE id=?",(item["id"],)).fetchone():
+            local_id,exists=resolve_id("handoffs",item["id"],"handoffs")
+            id_maps["handoffs"][item["id"]]=local_id
+            if exists:
                 counts["skipped"]+=1
                 continue
+            source_pid=item["project_id"]
+            pid=id_maps["projects"].get(source_pid,source_pid)
+            if not c.execute("SELECT 1 FROM projects WHERE id=? AND tenant_id=?",(pid,p["tenant"])).fetchone():
+                raise HTTPException(400,"Handoff references a project unavailable to this tenant")
+            packet["id"]=local_id
+            packet["project_id"]=pid
+            for memory in packet.get("memories",[]):
+                if isinstance(memory,dict) and memory.get("id"):
+                    memory["id"]=id_maps["memories"].get(memory["id"],memory["id"])
+                    if memory.get("project_id"):
+                        memory["project_id"]=id_maps["projects"].get(memory["project_id"],memory["project_id"])
+            packet.pop("sha256",None)
+            packet["sha256"]=digest(packet)
             c.execute("INSERT INTO handoffs(id,tenant_id,project_id,packet,created_at) VALUES(?,?,?,?,?)",
-                (item["id"],p["tenant"],item["project_id"],canonical(packet),item.get("created_at") or now()))
+                (local_id,p["tenant"],pid,canonical(packet),item.get("created_at") or now()))
             counts["handoffs_imported"]+=1
 
         for item in data.get("audit",[]):
             if not isinstance(item,dict) or not item.get("action") or not item.get("object_type"):
                 raise HTTPException(400,"Invalid audit record")
-            # Audit history is append-only and receives a fresh local row ID.
+            object_type=item["object_type"]
+            object_id=item.get("object_id")
+            mapping_key={"project":"projects","memory":"memories","entity":"entities",
+                         "relationship":"relationships","checkpoint":"checkpoints","handoff":"handoffs"}.get(object_type)
+            if mapping_key and object_id:
+                object_id=id_maps[mapping_key].get(object_id,object_id)
             c.execute("INSERT INTO audit(action,object_type,object_id,details,created_at,tenant_id) VALUES(?,?,?,?,?,?)",
-                (item["action"],item["object_type"],item.get("object_id"),item.get("details") if isinstance(item.get("details"),str) else canonical(item.get("details",{})),item.get("created_at") or now(),p["tenant"]))
+                (item["action"],object_type,object_id,item.get("details") if isinstance(item.get("details"),str) else canonical(item.get("details",{})),item.get("created_at") or now(),p["tenant"]))
             counts["audit_imported"]+=1
-        # Explicit tenant assignment; never use a broad follow-up UPDATE.
         audit(c,"import","archive",None,counts)
         c.execute("UPDATE audit SET tenant_id=? WHERE id=last_insert_rowid()",(p["tenant"],))
+    counts["id_map"]=id_maps
     return counts
