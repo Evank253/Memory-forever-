@@ -26,7 +26,7 @@
 - Added GitHub Actions test/package matrix for Python 3.11, 3.12, and 3.13, plus dependency and static security audit jobs.
 - Updated public installation and qualification instructions for Windows, Linux, and macOS.
 
-These are source changes only. They have not yet been executed by CI or independently reproduced. Implementation is not the same as verification.
+The code-bearing commit `72e340c9bf86dde0129b0d5aaad397882a7c8926` was exercised by GitHub Actions Quality Gates run `52189032377` (run number 30). All four jobs completed successfully: Python 3.11, 3.12, and 3.13 test/package jobs, plus dependency and static security audit. Each Python job reports 20 passed tests, successful qualification-runner execution, and successful wheel/source distribution builds. `pip-audit --skip-editable` reported no known vulnerabilities; Bandit completed successfully after SQL query allowlists replaced dynamic table-name concatenation. Two subsequent commits changed only these audit/threat-model documents; a GitHub compare confirmed no source-code changes after the tested commit. This is automated project CI evidence, not an independent third-party security certification.
 
 ## Outstanding risks
 
@@ -65,11 +65,11 @@ These are source changes only. They have not yet been executed by CI or independ
 | Area | Status |
 |---|---|
 | Repository/source inspection | TESTED by inspection; scope limited to fetched files |
-| New qualification test suite | TESTED; 20 tests passed on Python 3.11 in GitHub Actions |
-| Python matrix CI | Python 3.11, 3.12, 3.13 passed on prior source commit; current security gate pending rerun |
-| Package build in CI | PASSED on prior source commit; current source recheck pending |
-| Static security scan | Initial Bandit run found three dynamic SQL query-construction findings; query allowlists added; rerun pending |
-| Dependency audit | PASSED after updating cryptography to patched 50.x line and skipping editable local package |
+| New qualification test suite | TESTED; 20 passed on Python 3.11, 3.12, and 3.13 |
+| Python matrix CI | PASS on tested code commit `72e340c9bf86dde0129b0d5aaad397882a7c8926` |
+| Package build in CI | PASS; wheel and source archive produced on all three Python versions |
+| Static security scan | PASS; Bandit passed after fixed SQL query allowlists |
+| Dependency audit | PASS; pip-audit reported no known vulnerabilities in installed third-party dependencies |
 | Cross-tenant exhaustive qualification | NOT_MEASURED |
 | Session lifecycle qualification | NOT_MEASURED |
 | Key rotation and recovery | NOT_IMPLEMENTED / NOT_MEASURED |
