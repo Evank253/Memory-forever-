@@ -1,4 +1,4 @@
-"""FMCS-CORE API v0.2.0. This is a hardened development release, not a security certification."""
+"""Memory Forever distribution API v0.2.1; development qualification candidate."""
 import os, json, uuid, sqlite3
 from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException, Query
@@ -10,7 +10,7 @@ from .intelligence import extract_candidates, find_duplicates, find_contradictio
 from .continuity import build_handoff, verify_handoff
 
 DB=Database()
-app=FastAPI(title="Memory Forever",version="0.3.0")
+app=FastAPI(title="Memory Forever",version="0.2.1")
 
 def principal(p=Depends(current_principal)): return p
 def owned_project(c, pid, tenant):
@@ -31,7 +31,7 @@ def init_schema():
 init_schema()
 
 @app.get("/api/health")
-def health(): return {"status":"ok","product":"Memory Forever","version":"0.3.0","mode":"development-hardening"}
+def health(): return {"status":"ok","product":"Memory Forever","version":"0.2.1","mode":"development-qualification"}
 
 @app.post("/api/register")
 def register(d:dict):
