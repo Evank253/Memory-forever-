@@ -33,16 +33,24 @@ def _inspect_memory_encryption(path: str, master_key: str | None = None) -> dict
 def backup_database(source: str, destination_dir: str) -> dict:
     src=Path(source)
     if not src.exists(): raise FileNotFoundError(source)
-    destdir=Path(destination_dir); destdir.mkdir(parents=True,exist_ok=True)
+    destdir=Path(destination_dir); destdir.mkdir(parents=True,exist_ok=True,mode=0o700)
     stamp=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     target=destdir/f"fmcs-{stamp}-{uuid.uuid4().hex[:8]}.sqlite3"
     with sqlite3.connect(src) as a, sqlite3.connect(target) as b:
         a.backup(b)
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
     raw=target.read_bytes()
     manifest={"file":target.name,"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),"created_at":stamp}
     manifest_path=target.with_suffix(".manifest.json")
     temp=manifest_path.with_suffix(manifest_path.suffix+".tmp")
     temp.write_text(json.dumps(manifest,indent=2),encoding="utf-8")
+    try:
+        os.chmod(temp, 0o600)
+    except OSError:
+        pass
     os.replace(temp,manifest_path)
     return manifest
 
