@@ -6,6 +6,7 @@ on:
       - production-hardening/v0.3.0
   pull_request:
     branches:
+      - Python-3
       - production-hardening/v0.3.0
   workflow_dispatch:
 
