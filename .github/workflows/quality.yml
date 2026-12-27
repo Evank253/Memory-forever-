@@ -1,0 +1,70 @@
+name: Memory Forever Quality Gates
+
+on:
+  push:
+    branches:
+      - production-hardening/v0.3.0
+  pull_request:
+    branches:
+      - production-hardening/v0.3.0
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-forever-quality-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: Tests and package validation (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" build
+      - name: Compile source and tests
+        run: python -m compileall -q fmcs tests
+      - name: Run tests
+        env:
+          FMCS_ALLOW_LOCAL_DEV_TOKEN: "false"
+        run: python -m pytest -q
+      - name: Build distribution
+        run: python -m build
+      - name: Verify wheel and source archive exist
+        run: |
+          test -n "$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name '*.tar.gz' -print -quit)"
+
+  security-audit:
+    name: Dependency and static security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install audit tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pip-audit bandit
+          python -m pip install -e .
+      - name: Audit dependencies
+        run: pip-audit
+      - name: Static security scan
+        run: bandit -r fmcs -ll
