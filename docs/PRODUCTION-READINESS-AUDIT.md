@@ -19,6 +19,8 @@
 - Added an independent qualification procedure and threat model.
 - Added a self-contained qualification runner that emits reports on test failures/timeouts, captures source hashes, and uses synthetic test credentials rather than inheriting FMCS production secrets.
 - Added nine independent API/security/data-integrity regression tests.
+- Fixed cross-tenant import identity collisions with a persistent source-to-destination ID map; related project, memory-version, entity, relationship, checkpoint, and handoff references are remapped. Repeated imports are idempotent.
+- Made JSON exports portable across installations by exporting plaintext memory bodies/version snapshots for destination-key re-encryption; export files are explicitly classified as sensitive.
 - Hardened SQLite backup artifact permissions where supported.
 - Changed backup restoration to use a unique temporary file and atomic hard-link creation; an existing destination is refused rather than replaced. Filesystems that do not support hard links fail closed.
 - Added GitHub Actions test/package matrix for Python 3.11, 3.12, and 3.13, plus dependency and static security audit jobs.
@@ -63,11 +65,11 @@ These are source changes only. They have not yet been executed by CI or independ
 | Area | Status |
 |---|---|
 | Repository/source inspection | TESTED by inspection; scope limited to fetched files |
-| New qualification test suite | IMPLEMENTED; NOT_RUN |
-| Python matrix CI | IMPLEMENTED; NOT_RUN |
-| Package build in CI | IMPLEMENTED; NOT_RUN |
-| Static security scan | IMPLEMENTED; NOT_RUN |
-| Dependency audit | IMPLEMENTED; NOT_RUN |
+| New qualification test suite | TESTED; 20 tests passed on Python 3.11 in GitHub Actions |
+| Python matrix CI | Python 3.11, 3.12, 3.13 passed on prior source commit; current security gate pending rerun |
+| Package build in CI | PASSED on prior source commit; current source recheck pending |
+| Static security scan | Initial Bandit run found three dynamic SQL query-construction findings; query allowlists added; rerun pending |
+| Dependency audit | PASSED after updating cryptography to patched 50.x line and skipping editable local package |
 | Cross-tenant exhaustive qualification | NOT_MEASURED |
 | Session lifecycle qualification | NOT_MEASURED |
 | Key rotation and recovery | NOT_IMPLEMENTED / NOT_MEASURED |
