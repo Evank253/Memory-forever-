@@ -110,9 +110,10 @@ Never commit `.env`, database files, exports, or backups.
 - Memory extraction suggestions are review-only; the application must not silently convert suggestions into established facts.
 - Duplicate and contradiction detection are heuristic review aids, not truth adjudication.
 - SHA-256 digests detect changes; they do not prove authorship, authenticity, or truth.
+- JSON exports intentionally contain plaintext memory bodies and version snapshots so data can be re-encrypted under a different installation key. Treat every export as sensitive: store it encrypted, transfer it securely, and remove temporary copies after use.
 - Encryption of memory bodies does not imply every metadata field is encrypted.
 - External AI/provider use must be explicitly enabled and reviewed.
 
 ## License
 
-See the repository's license file before redistribution or commercial use.
+No license file is currently included. Public repository visibility does not grant permission to redistribute, modify, or commercially use the software. A license must be selected and added before describing this project as freely reusable by anyone.
