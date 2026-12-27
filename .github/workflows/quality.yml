@@ -43,6 +43,15 @@ jobs:
         env:
           FMCS_ALLOW_LOCAL_DEV_TOKEN: "false"
         run: python -m pytest -q
+      - name: Run independent qualification evidence runner
+        run: python tools/qualification/run_qualification.py --timeout 300
+      - name: Upload qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualification-evidence-python-${{ matrix.python-version }}
+          path: qualification-results/**
+          if-no-files-found: warn
       - name: Build distribution
         run: python -m build
       - name: Verify wheel and source archive exist
@@ -66,6 +75,6 @@ jobs:
           python -m pip install pip-audit bandit
           python -m pip install -e .
       - name: Audit dependencies
-        run: pip-audit
+        run: pip-audit --skip-editable
       - name: Static security scan
         run: bandit -r fmcs -ll
