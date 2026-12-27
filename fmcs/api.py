@@ -210,9 +210,18 @@ def checkpoint_restore(i:str,p=Depends(principal)):
 def export_data(p=Depends(principal)):
     with DB.session() as c:
         data={}
-        for table in ("projects","memories","memory_versions","entities","relationships","checkpoints","audit","handoffs"):
-            cols={x["name"] for x in c.execute(f"PRAGMA table_info({table})")}
-            data[table]=[rowdict(r) for r in c.execute(f"SELECT * FROM {table} WHERE tenant_id=?",(p["tenant"],))] if "tenant_id" in cols else []
+        export_queries={
+            "projects":"SELECT * FROM projects WHERE tenant_id=?",
+            "memories":"SELECT * FROM memories WHERE tenant_id=?",
+            "memory_versions":"SELECT * FROM memory_versions WHERE tenant_id=?",
+            "entities":"SELECT * FROM entities WHERE tenant_id=?",
+            "relationships":"SELECT * FROM relationships WHERE tenant_id=?",
+            "checkpoints":"SELECT * FROM checkpoints WHERE tenant_id=?",
+            "audit":"SELECT * FROM audit WHERE tenant_id=?",
+            "handoffs":"SELECT * FROM handoffs WHERE tenant_id=?",
+        }
+        for table,query in export_queries.items():
+            data[table]=[rowdict(r) for r in c.execute(query,(p["tenant"],))]
 
         # A portable user export contains plaintext memory bodies so it can be
         # re-encrypted under a different installation's master key on import.
@@ -302,6 +311,16 @@ def import_data(body:dict,p=Depends(principal)):
             """Map source IDs to destination IDs without crossing tenant ownership."""
             if not isinstance(source_id,str) or not source_id:
                 raise HTTPException(400,"Invalid "+kind+" identifier")
+            table_id_queries={
+                "projects":"SELECT tenant_id FROM projects WHERE id=?",
+                "memories":"SELECT tenant_id FROM memories WHERE id=?",
+                "entities":"SELECT tenant_id FROM entities WHERE id=?",
+                "relationships":"SELECT tenant_id FROM relationships WHERE id=?",
+                "checkpoints":"SELECT tenant_id FROM checkpoints WHERE id=?",
+                "handoffs":"SELECT tenant_id FROM handoffs WHERE id=?",
+            }
+            if table not in table_id_queries:
+                raise HTTPException(400,"Unsupported import object type")
             saved=c.execute(
                 "SELECT target_id FROM import_id_map WHERE tenant_id=? AND source_tenant_id=? AND object_type=? AND source_id=?",
                 (p["tenant"],source_tenant,kind,source_id)
@@ -309,7 +328,7 @@ def import_data(body:dict,p=Depends(principal)):
             if saved:
                 target_id=saved["target_id"]
             else:
-                existing=c.execute("SELECT tenant_id FROM "+table+" WHERE id=?",(source_id,)).fetchone()
+                existing=c.execute(table_id_queries[table],(source_id,)).fetchone()
                 if existing is None or existing["tenant_id"]==p["tenant"]:
                     target_id=source_id
                 else:
@@ -318,7 +337,7 @@ def import_data(body:dict,p=Depends(principal)):
                     "INSERT INTO import_id_map(tenant_id,source_tenant_id,object_type,source_id,target_id) VALUES(?,?,?,?,?)",
                     (p["tenant"],source_tenant,kind,source_id,target_id)
                 )
-            existing_target=c.execute("SELECT tenant_id FROM "+table+" WHERE id=?",(target_id,)).fetchone()
+            existing_target=c.execute(table_id_queries[table],(target_id,)).fetchone()
             already_owned=bool(existing_target and existing_target["tenant_id"]==p["tenant"])
             return target_id,already_owned
 
